@@ -11,6 +11,11 @@ typedef struct {
 
 typedef struct ir_plan ir_plan;
 
+typedef struct {
+    size_t records;
+    size_t waves;
+} ir_plan_stats;
+
 typedef enum {
     IR_OK = 0,
     IR_INVALID,
@@ -26,6 +31,10 @@ ir_status ir_plan_build(ir_plan **out, size_t buffer_size,
 /* Apply the plan to its initial layout. A buffer at least as large as the
  * original buffer size may be used. On error no payload is changed. */
 ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size);
+
+/* Counts stored copy descriptors, DAG nodes, cycle groups, and direct
+ * operations. waves counts nonempty reverse waves. NULL returns zeros. */
+ir_plan_stats ir_plan_get_stats(const ir_plan *plan);
 
 void ir_plan_destroy(ir_plan *plan);
 

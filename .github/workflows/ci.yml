@@ -24,11 +24,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run tests and build the benchmarks
-        run: make CFLAGS="-O2 $WARNINGS" test bench_relocate bench_relocate_dag
+      - name: Run tests and build the benchmark
+        run: make CFLAGS="-O2 $WARNINGS" test bench_relocate
 
-      - name: Test with reverse waves disabled
-        run: make -B CFLAGS="-O2 $WARNINGS" CPPFLAGS=-DIR_MAX_REVERSE_WAVES=0 test
+      - name: Test the compressed DAG fallback
+        run: make -B CFLAGS="-O2 $WARNINGS" CPPFLAGS="-DIR_REVERSE_WAVES=0 -DIR_ROTATION_FAST_PATH=0" test
 
       - name: Run address and undefined behavior sanitizers
         if: matrix.cc == 'clang'

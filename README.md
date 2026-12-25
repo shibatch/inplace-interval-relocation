@@ -49,38 +49,107 @@ cc -std=c11 -O2 example.c relocate.c -o example
 
 The example prints `CDABEEF`. Each destination receives the original bytes from its source, and bytes outside the destinations stay intact.
 
-The [public API](relocate.h) separates planning from execution.
+## API reference
 
-- `ir_plan_build` validates the move list and builds a plan from the buffer size and layout. The plan owns its metadata and can outlive the move array.
-- `ir_plan_execute` applies the plan in place. You can reuse the plan on any buffer with the same input layout and at least the size declared during planning.
-- `ir_plan_destroy` releases the plan.
+The declarations are in [`relocate.h`](relocate.h). Link `relocate.c` for the planner and executor. Link `relocate_reference.c` to use the snapshot comparison.
 
-Each move is `{src, dst, length}` in bytes, with a positive length. Source ranges must be pairwise disjoint, as must destination ranges. A source can overlap a destination. Gaps, identity moves, and empty move lists are supported.
+### Move records
+
+An `ir_move` contains `{src, dst, length}`. `src` and `dst` are byte offsets from the start of the buffer. `length` is a positive byte count. Every range must fit within the declared buffer size. Source ranges must be pairwise disjoint, as must destination ranges. A source can overlap a destination. Gaps and identity moves are valid. Pass `moves = NULL` with `count = 0` for an empty move list.
+
+### `ir_plan_build(&plan, buffer_size, moves, count)`
+
+Validates `count` move records and writes the plan to `plan`. The buffer size describes the layout, so this call needs only the move list and size. The plan can outlive the move array. If the call fails, `plan` is set to `NULL`.
+
+### `ir_plan_execute(plan, buffer, buffer_size)`
+
+Applies the plan to `buffer` in place. `buffer_size` must be at least the size passed to `ir_plan_build`. You can reuse the plan on other buffers with the same input layout. An error leaves the buffer unchanged.
+
+### `ir_plan_get_stats(plan)`
+
+Returns the number of stored plan records and the number of nonempty reverse waves. Plan records count copy descriptors, DAG nodes, cycle groups, and direct operations. Passing `NULL` returns zero for both counts.
+
+### `ir_plan_destroy(plan)`
+
+Frees a plan returned by `ir_plan_build`. Passing `NULL` is safe.
+
+### `ir_reference_execute(buffer, buffer_size, moves, count)`
+
+Applies the same move records in place using a full-buffer snapshot. Keep the move array outside the payload buffer. An error leaves the buffer unchanged.
+
+The functions that return `ir_status` report `IR_OK` on success, `IR_INVALID` for invalid arguments or ranges, and `IR_NOMEM` when an allocation fails.
 
 ## Copy strategy
 
-A single nonidentity move uses one `memmove`. For multiple moves, the reverse-wave planner from Appendix A starts with destination ranges outside the source ranges and traces each wave back through the original moves. It merges adjacent copies within a wave and executes the waves in order with `memmove`.
+A single nonidentity move uses one `memmove`. An adjacent block rotation has a fast path when the smaller block or the difference in block lengths fits in a machine word. The executor combines overlap-safe moves with up to two local scalar values.
 
-The planner accepts up to 256 waves. If open paths exceed that limit, it uses the compressed DAG from Section 4 for the open paths. Closed cycles also use the DAG. The executor walks dependencies in reverse order, skips virtual edges, and holds one word in a local scalar to close a cycle. Each nonidentity destination receives one logical write, and the executor needs no payload staging buffer.
+The reverse-wave planner from Appendix A starts with destination ranges outside the source ranges and traces each wave back through the original moves. It merges adjacent copies within a wave and executes the waves in order with `memmove`. The wave count follows the length of the open paths. When the terminal ranges total at most one word, the compressed DAG from Section 4 handles the open paths because each wave could copy at most that many bytes.
+
+The DAG executor walks dependencies in reverse order, skips virtual edges, and holds one word in a local scalar to close a cycle. Each nonidentity destination receives one logical write, and the executor needs no payload staging buffer.
 
 This sample provides a serial CPU executor. The paper’s scratch-budget selection and parallel scheduling are described in Section 6.
 
-## Reference implementation and benchmarks
+## Benchmarks
 
-[`ir_reference_execute`](relocate_reference.c) takes the move list and buffer directly. It validates the ranges, snapshots the whole buffer, and copies each source from the snapshot to its destination.
+**Full snapshot** is the [reference implementation](relocate_reference.c). It allocates a temporary buffer the size of the entire input buffer, including gaps and untouched bytes, and copies the input into it. It then reads each source range from the snapshot and copies it to its destination in the original buffer. The reported time includes range validation, allocation, copying into and out of the snapshot, and freeing the temporary buffer.
 
 ```sh
 make bench
-make bench-dag
 ```
 
-`make bench` runs the main implementation and the reference on the same layouts. `make bench-dag` repeats the comparison with reverse-wave planning disabled. The programs report plan construction time separately from execution time. The reference time includes validation and snapshot allocation.
+The output reports buffer size, moved bytes, input move count, plan length in records, reverse-wave count, and timings. It reports plan construction separately from execution. Execution reuses the same plan across eight runs. A rotation can occupy one plan record and still perform many copies when executed.
 
-Example results from one local Linux run with GCC 15.2 at `-O2`, averaged over eight executions per layout.
+Example results on Linux with GCC 15.2 at `-O2`.
 
-| Layout | Main implementation | DAG only | Full snapshot |
-| --- | ---: | ---: | ---: |
-| Short open paths, 48 MiB moved | 2.6 ms | 414 ms | 36.2 ms |
-| Coprime block rotation, about 4 MiB moved | 23.4 ms | 23.5 ms | 0.53 ms |
+| Layout | Bytes moved | Plan records | Waves | Execute (ms) | Full snapshot (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four-byte cycle (Section 2.1) | 4 | 1 | 0 | <0.001 | <0.001 |
+| Five/two exchange (Section 4.4) | 7 | 1 | 0 | <0.001 | <0.001 |
+| Two open paths (Figure 7) | 5 | 12 | 0 | <0.001 | <0.001 |
+| Mixed open/closed (Appendix A) | 16 | 10 | 0 | <0.001 | <0.001 |
+| Single shift | 67,108,864 | 1 | 0 | 2.33 | 45.52 |
+| Two shifts | 67,108,864 | 12 | 0 | 2.39 | 40.88 |
+| Reverse waves | 50,331,648 | 14 | 7 | 2.60 | 36.06 |
+| Long reverse waves | 25,165,824 | 384 | 384 | 0.63 | 4.53 |
+| Equal swap | 33,554,432 | 4 | 0 | 1.06 | 17.46 |
+| Skew swap | 16,777,217 | 1 | 0 | 0.28 | 1.39 |
+| Coprime rotation | 4,194,303 | 1 | 0 | 0.14 | 0.16 |
+| Gaps 64 | 36,601,945 | 9,033 | 496 | 2.20 | 19.87 |
+| Near-equal swap | 33,554,433 | 1 | 0 | 1.09 | 17.54 |
 
-Contiguous copies can make open paths fast. A narrow closed cycle can require many small copies.
+### Paper layouts
+
+`make bench-paper` uses Python 3 and downloads the [arXiv reproduction ZIP](https://arxiv.org/src/2612.41375v1/anc/interval_relocation_reproduction.zip). It loads the exact synthetic and captured interval lists and regenerates the Appendix B locality inputs from the published seeds. Captured inputs use separate address ranges for each pool as described in Section 7.6. Synthetic and locality units are interpreted as bytes.
+
+```sh
+make bench-paper
+python3 bench_paper.py --execute 'Gaps 64' --execute 'Near-equal swap'
+python3 bench_paper.py --archive /path/to/interval_relocation_reproduction.zip
+```
+
+The default paper run builds plans without allocating a payload buffer. Use `--execute` to time a named layout with both implementations. A captured layout uses a buffer large enough to span its mapped pools, and the snapshot needs another buffer of the same size.
+
+These counts describe the C executor’s stored plan. Direct operations and reverse-wave schedules account for differences from the compressed DAG counts in the paper.
+
+| Paper layout | Input moves | Bytes moved | Plan records | Waves |
+| --- | ---: | ---: | ---: | ---: |
+| Equal swap | 2 | 33,554,432 | 4 | 0 |
+| Skew swap | 2 | 16,777,217 | 1 | 0 |
+| Near-equal swap | 2 | 33,554,433 | 1 | 0 |
+| Fibonacci swap | 2 | 24,157,817 | 72 | 0 |
+| Three blocks | 3 | 30,758,254 | 30 | 0 |
+| Random 16 | 16 | 9,208,482 | 714 | 0 |
+| Random 64 | 64 | 31,741,994 | 3,160 | 0 |
+| Random 256 | 256 | 136,365,657 | 13,074 | 0 |
+| Random 1024 | 1,024 | 555,226,614 | 52,000 | 0 |
+| Gaps 64 | 64 | 36,601,945 | 9,033 | 496 |
+| Capture-254 | 254 | 4,023,140,352 | 3,132 | 74 |
+| Capture-261 | 261 | 4,027,624,448 | 2,326 | 59 |
+| Capture-109 | 109 | 4,072,341,504 | 1,823 | 142 |
+| Locality equal swap | 2 | 65,536 | 4 | 0 |
+| Locality coprime swap | 2 | 65,536 | 1 | 0 |
+| Locality random 16 | 16 | 65,536 | 442 | 0 |
+| Locality random 256 | 256 | 65,536 | 4,924 | 0 |
+| Locality random 1024 | 1,024 | 65,536 | 15,168 | 0 |
+| Locality random units | 65,536 | 65,536 | 131,072 | 0 |
+| Appendix A long shift | 1 | 4,294,967,296 | 1 | 0 |

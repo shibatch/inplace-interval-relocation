@@ -6,8 +6,11 @@
 #include <string.h>
 
 #define NONE SIZE_MAX
-#ifndef IR_MAX_REVERSE_WAVES
-#define IR_MAX_REVERSE_WAVES 256
+#ifndef IR_REVERSE_WAVES
+#define IR_REVERSE_WAVES 1
+#endif
+#ifndef IR_ROTATION_FAST_PATH
+#define IR_ROTATION_FAST_PATH 1
 #endif
 
 enum row { SOURCE, DESTINATION };
@@ -44,11 +47,16 @@ typedef struct {
     size_t width, path;
 } group;
 
+typedef struct {
+    size_t base, left, right;
+} rotation;
+
 struct ir_plan {
     size_t buffer_size;
     ir_move direct;
+    rotation rotate;
     ir_move *wave_copies;
-    size_t wave_copy_count;
+    size_t wave_copy_count, wave_count;
     node *nodes;
     size_t node_count, node_capacity, depth;
     group *groups;
@@ -131,14 +139,20 @@ static void *grow_array(void *items, size_t item_size, size_t *capacity)
     return result;
 }
 
-/* Probe Appendix A's recurrence. Commit the copies only if the frontier is
- * exhausted within the wave limit. A serial executor needs only their order. */
+/* Lower Appendix A's waves to an ordered sequence of bulk copies. */
 static ir_status plan_reverse_waves(ir_plan *plan, const ir_move *moves,
                                     const range *destinations, size_t count,
                                     const range *terminals, size_t terminal_count,
                                     bool *all_open)
 {
-    if (!IR_MAX_REVERSE_WAVES || !terminal_count)
+    if (!IR_REVERSE_WAVES || !terminal_count)
+        return IR_OK;
+    size_t terminal_bytes = 0;
+    for (size_t i = 0; i < terminal_count; ++i)
+        terminal_bytes += terminals[i].end - terminals[i].start;
+    /* The terminal volume bounds every wave. A word-sized wave cannot
+     * create a bulk copy, so keep those paths in the compressed plan. */
+    if (terminal_bytes <= sizeof(size_t))
         return IR_OK;
     /* The disjoint frontiers can collectively be split at most once per
      * destination endpoint. Each frontier fits in this bound. */
@@ -151,17 +165,15 @@ static ir_status plan_reverse_waves(ir_plan *plan, const ir_move *moves,
     size_t frontier_count = normalize(frontier, terminal_count);
 
     ir_move *copies = NULL;
-    size_t used = 0, copy_capacity = 0, covered = 0;
+    size_t used = 0, copy_capacity = 0, covered = 0, waves = 0;
     ir_status status = IR_OK;
-    for (size_t wave = 0;; ++wave) {
+    for (;;) {
         size_t next_count = 0, first_copy = used;
         for (size_t i = 0, j = 0; i < frontier_count && j < count;) {
             range f = frontier[i], d = destinations[j];
             size_t start = f.start > d.start ? f.start : d.start;
             size_t end = min_size(f.end, d.end);
             if (start < end) {
-                if (wave == IR_MAX_REVERSE_WAVES)
-                    goto discard;
                 size_t src = moves[d.label].src + (start - d.start);
                 size_t length = end - start;
                 next[next_count++] = (range){ src, src + length, 0 };
@@ -188,6 +200,7 @@ static ir_status plan_reverse_waves(ir_plan *plan, const ir_move *moves,
         }
         if (!next_count)
             break;
+        ++waves;
         frontier_count = normalize(next, next_count);
         range *old_frontier = frontier;
         frontier = next;
@@ -200,6 +213,7 @@ static ir_status plan_reverse_waves(ir_plan *plan, const ir_move *moves,
     *all_open = covered == volume;
     plan->wave_copies = copies;
     plan->wave_copy_count = used;
+    plan->wave_count = waves;
     copies = NULL;
 
 discard:
@@ -211,6 +225,20 @@ discard:
 static label make_label(ir_move move, bool virtual_edge)
 {
     return (label){ .move = move, .virtual_edge = virtual_edge, .width = move.length };
+}
+
+static bool find_rotation(ir_move a, ir_move b, rotation *out)
+{
+    if (a.src + a.length != b.src || b.dst != a.src || a.dst != a.src + b.length)
+        return false;
+
+    size_t smaller = min_size(a.length, b.length);
+    size_t larger = a.length > b.length ? a.length : b.length;
+    if (larger == smaller || (smaller > sizeof(size_t) && larger - smaller > sizeof(size_t)))
+        return false;
+
+    *out = (rotation){ a.src, a.length, b.length };
+    return true;
 }
 
 /* Validate the original layout, then complete the nonidentity mapping. */
@@ -264,6 +292,9 @@ static ir_status prepare_labels(ir_plan *plan, const ir_move *moves, size_t coun
             plan->direct = moves[src[0].label];
         goto done;
     }
+    if (IR_ROTATION_FAST_PATH && real == 2 &&
+        find_rotation(moves[src[0].label], moves[src[1].label], &plan->rotate))
+        goto done;
 
     size_t ns = difference(src, dst, real, src_only);
     size_t nd = difference(dst, src, real, dst_only);
@@ -497,6 +528,16 @@ void ir_plan_destroy(ir_plan *plan)
     }
 }
 
+ir_plan_stats ir_plan_get_stats(const ir_plan *plan)
+{
+    if (!plan)
+        return (ir_plan_stats){ 0, 0 };
+    size_t records = plan->wave_copy_count + plan->node_count + plan->group_count;
+    if (plan->direct.length || plan->rotate.left)
+        ++records;
+    return (ir_plan_stats){ records, plan->wave_count };
+}
+
 /* Visit edge ranks [lo, hi) in reverse. Each stack entry is a pending subtree
  * or the remaining prefix of a repetition. Storage depends on DAG depth. */
 typedef struct {
@@ -636,11 +677,61 @@ static void execute_closed(const ir_plan *plan, unsigned char *buffer, frame *st
     }
 }
 
+static inline void rotate_chunk(unsigned char *left_src, unsigned char *left_dst,
+                                unsigned char *right_src, unsigned char *right_dst, size_t width)
+{
+    size_t saved;
+    memcpy(&saved, right_src, width);
+    memmove(left_dst, left_src, width);
+    memcpy(right_dst, &saved, width);
+}
+
+static void execute_rotation(unsigned char *buffer, rotation r)
+{
+    unsigned char *base = buffer + r.base;
+    const size_t word = sizeof(size_t);
+    size_t middle;
+
+    if (r.left <= word) {
+        memcpy(&middle, base, r.left);
+        memmove(base, base + r.left, r.right);
+        memcpy(base + r.right, &middle, r.left);
+    } else if (r.right <= word) {
+        memcpy(&middle, base + r.left, r.right);
+        memmove(base + r.right, base, r.left);
+        memcpy(base, &middle, r.right);
+    } else if (r.left > r.right) {
+        /* [P M Q] -> [Q P M]. P can overwrite earlier slices of Q, so move
+         * from the front after reading the current slice of Q. */
+        size_t extra = r.left - r.right;
+        memcpy(&middle, base + r.right, extra);
+        size_t i = 0;
+        for (; r.right - i >= word; i += word)
+            rotate_chunk(base + i, base + r.right + i, base + r.left + i, base + i, word);
+        if (i < r.right)
+            rotate_chunk(base + i, base + r.right + i, base + r.left + i, base + i, r.right - i);
+        memcpy(base + 2 * r.right, &middle, extra);
+    } else {
+        /* [P M Q] -> [M Q P]. Q can overwrite later slices of P, so move
+         * from the back after reading the current slice of P. */
+        size_t extra = r.right - r.left;
+        memcpy(&middle, base + r.left, extra);
+        size_t i = r.left;
+        while (i >= word) {
+            i -= word;
+            rotate_chunk(base + i, base + r.right + i, base + r.right + i, base + extra + i, word);
+        }
+        if (i)
+            rotate_chunk(base, base + r.right, base + r.right, base + extra, i);
+        memcpy(base, &middle, extra);
+    }
+}
+
 ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size)
 {
     if (!plan || buffer_size < plan->buffer_size)
         return IR_INVALID;
-    if (!plan->direct.length && !plan->wave_copy_count && !plan->group_count)
+    if (!plan->direct.length && !plan->rotate.left && !plan->wave_copy_count && !plan->group_count)
         return IR_OK;
     if (!buffer)
         return IR_INVALID;
@@ -648,6 +739,10 @@ ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size)
     if (plan->direct.length) {
         ir_move move = plan->direct;
         memmove(bytes + move.dst, bytes + move.src, move.length);
+        return IR_OK;
+    }
+    if (plan->rotate.left) {
+        execute_rotation(bytes, plan->rotate);
         return IR_OK;
     }
 
