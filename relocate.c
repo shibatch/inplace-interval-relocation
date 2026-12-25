@@ -1,0 +1,680 @@
+#include "relocate.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NONE SIZE_MAX
+#ifndef IR_MAX_REVERSE_WAVES
+#define IR_MAX_REVERSE_WAVES 256
+#endif
+
+enum row { SOURCE, DESTINATION };
+
+typedef struct {
+    size_t start, end, label;
+} range;
+
+typedef struct {
+    size_t prev, next;
+} link;
+
+typedef struct {
+    ir_move move;
+    bool virtual_edge;
+    size_t width, path;
+    link links[2];
+} label;
+
+enum node_kind { LEAF, CONCAT, REPEAT };
+
+typedef struct {
+    enum node_kind kind;
+    size_t edges, depth;
+    bool has_virtual;
+    union {
+        ir_move leaf;
+        struct { size_t first, second; } concat;
+        struct { size_t child, start, stride; bool descending; } repeat;
+    } as;
+} node;
+
+typedef struct {
+    size_t width, path;
+} group;
+
+struct ir_plan {
+    size_t buffer_size;
+    ir_move direct;
+    ir_move *wave_copies;
+    size_t wave_copy_count;
+    node *nodes;
+    size_t node_count, node_capacity, depth;
+    group *groups;
+    size_t group_count;
+};
+
+static void *array_alloc(size_t count, size_t item_size)
+{
+    if (count > (size_t)PTRDIFF_MAX / item_size)
+        return NULL;
+    return malloc(count * item_size);
+}
+
+static size_t min_size(size_t a, size_t b)
+{
+    return a < b ? a : b;
+}
+
+static int compare_ranges(const void *left, const void *right)
+{
+    const range *a = left;
+    const range *b = right;
+    return (a->start > b->start) - (a->start < b->start);
+}
+
+static bool disjoint(const range *ranges, size_t count)
+{
+    for (size_t i = 1; i < count; ++i) {
+        if (ranges[i - 1].end > ranges[i].start)
+            return false;
+    }
+    return true;
+}
+
+/* Subtract sorted disjoint ranges, retaining the boundaries of a. */
+static size_t difference(const range *a, const range *b, size_t count, range *out)
+{
+    size_t j = 0, used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t start = a[i].start, end = a[i].end;
+        while (j < count && b[j].end <= start)
+            ++j;
+        while (j < count && b[j].start < end) {
+            if (start < b[j].start)
+                out[used++] = (range){ start, b[j].start, 0 };
+            start = b[j].end;
+            if (start >= end)
+                break;
+            ++j;
+        }
+        if (start < end)
+            out[used++] = (range){ start, end, 0 };
+    }
+    return used;
+}
+
+static size_t normalize(range *ranges, size_t count)
+{
+    qsort(ranges, count, sizeof(*ranges), compare_ranges);
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (used && ranges[used - 1].end == ranges[i].start)
+            ranges[used - 1].end = ranges[i].end;
+        else
+            ranges[used++] = ranges[i];
+    }
+    return used;
+}
+
+static void *grow_array(void *items, size_t item_size, size_t *capacity)
+{
+    size_t limit = (size_t)PTRDIFF_MAX / item_size;
+    if (*capacity == limit)
+        return NULL;
+    size_t grown = *capacity ? *capacity + min_size(*capacity, limit - *capacity)
+                             : min_size(16, limit);
+    void *result = realloc(items, grown * item_size);
+    if (result)
+        *capacity = grown;
+    return result;
+}
+
+/* Probe Appendix A's recurrence. Commit the copies only if the frontier is
+ * exhausted within the wave limit. A serial executor needs only their order. */
+static ir_status plan_reverse_waves(ir_plan *plan, const ir_move *moves,
+                                    const range *destinations, size_t count,
+                                    const range *terminals, size_t terminal_count,
+                                    bool *all_open)
+{
+    if (!IR_MAX_REVERSE_WAVES || !terminal_count)
+        return IR_OK;
+    /* The disjoint frontiers can collectively be split at most once per
+     * destination endpoint. Each frontier fits in this bound. */
+    size_t capacity = terminal_count + 2 * count;
+    range *storage = array_alloc(2 * capacity, sizeof(*storage));
+    if (!storage)
+        return IR_NOMEM;
+    range *frontier = storage, *next = storage + capacity;
+    memcpy(frontier, terminals, terminal_count * sizeof(*frontier));
+    size_t frontier_count = normalize(frontier, terminal_count);
+
+    ir_move *copies = NULL;
+    size_t used = 0, copy_capacity = 0, covered = 0;
+    ir_status status = IR_OK;
+    for (size_t wave = 0;; ++wave) {
+        size_t next_count = 0, first_copy = used;
+        for (size_t i = 0, j = 0; i < frontier_count && j < count;) {
+            range f = frontier[i], d = destinations[j];
+            size_t start = f.start > d.start ? f.start : d.start;
+            size_t end = min_size(f.end, d.end);
+            if (start < end) {
+                if (wave == IR_MAX_REVERSE_WAVES)
+                    goto discard;
+                size_t src = moves[d.label].src + (start - d.start);
+                size_t length = end - start;
+                next[next_count++] = (range){ src, src + length, 0 };
+                covered += length;
+                ir_move *last = used > first_copy ? &copies[used - 1] : NULL;
+                if (last && last->src + last->length == src && last->dst + last->length == start) {
+                    last->length += length;
+                } else {
+                    if (used == copy_capacity) {
+                        ir_move *grown = grow_array(copies, sizeof(*copies), &copy_capacity);
+                        if (!grown) {
+                            status = IR_NOMEM;
+                            goto discard;
+                        }
+                        copies = grown;
+                    }
+                    copies[used++] = (ir_move){ src, start, length };
+                }
+            }
+            if (f.end <= d.end)
+                ++i;
+            if (d.end <= f.end)
+                ++j;
+        }
+        if (!next_count)
+            break;
+        frontier_count = normalize(next, next_count);
+        range *old_frontier = frontier;
+        frontier = next;
+        next = old_frontier;
+    }
+
+    size_t volume = 0;
+    for (size_t i = 0; i < count; ++i)
+        volume += destinations[i].end - destinations[i].start;
+    *all_open = covered == volume;
+    plan->wave_copies = copies;
+    plan->wave_copy_count = used;
+    copies = NULL;
+
+discard:
+    free(copies);
+    free(storage);
+    return status;
+}
+
+static label make_label(ir_move move, bool virtual_edge)
+{
+    return (label){ .move = move, .virtual_edge = virtual_edge, .width = move.length };
+}
+
+/* Validate the original layout, then complete the nonidentity mapping. */
+static ir_status prepare_labels(ir_plan *plan, const ir_move *moves, size_t count,
+                                label **labels_out, size_t *count_out)
+{
+    if (count > (size_t)PTRDIFF_MAX / (8 * sizeof(range)))
+        return IR_NOMEM;
+    for (size_t i = 0; i < count; ++i) {
+        ir_move move = moves[i];
+        if (!move.length || move.length > plan->buffer_size ||
+            move.src > plan->buffer_size - move.length ||
+            move.dst > plan->buffer_size - move.length)
+            return IR_INVALID;
+    }
+    if (count == 1) {
+        if (moves[0].src != moves[0].dst)
+            plan->direct = moves[0];
+        return IR_OK;
+    }
+    range *ranges = array_alloc(6 * count, sizeof(*ranges));
+    label *labels = NULL;
+    if (!ranges)
+        return IR_NOMEM;
+    range *src = ranges;
+    range *dst = src + count;
+    range *src_only = dst + count;
+    range *dst_only = src_only + 2 * count;
+    for (size_t i = 0; i < count; ++i) {
+        ir_move move = moves[i];
+        src[i] = (range){ move.src, move.src + move.length, i };
+        dst[i] = (range){ move.dst, move.dst + move.length, i };
+    }
+    qsort(src, count, sizeof(*src), compare_ranges);
+    qsort(dst, count, sizeof(*dst), compare_ranges);
+    ir_status status = IR_INVALID;
+    if (!disjoint(src, count) || !disjoint(dst, count))
+        goto done;
+
+    size_t real = 0, destinations = 0;
+    for (size_t i = 0; i < count; ++i) {
+        ir_move from = moves[src[i].label], to = moves[dst[i].label];
+        if (from.src != from.dst)
+            src[real++] = src[i];
+        if (to.src != to.dst)
+            dst[destinations++] = dst[i];
+    }
+    status = IR_OK;
+    if (real <= 1) {
+        if (real == 1)
+            plan->direct = moves[src[0].label];
+        goto done;
+    }
+
+    size_t ns = difference(src, dst, real, src_only);
+    size_t nd = difference(dst, src, real, dst_only);
+    bool all_open = false;
+    status = plan_reverse_waves(plan, moves, dst, real, dst_only, nd, &all_open);
+    if (status != IR_OK || all_open)
+        goto done;
+    /* Each virtual label consumes at least one of the two remaining pieces. */
+    labels = array_alloc(real + ns + nd, sizeof(*labels));
+    if (!labels) {
+        status = IR_NOMEM;
+        goto done;
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < real; ++i)
+        labels[used++] = make_label(moves[src[i].label], false);
+    size_t s = 0, d = 0;
+    while (d < nd) {
+        size_t length = min_size(dst_only[d].end - dst_only[d].start,
+                                 src_only[s].end - src_only[s].start);
+        ir_move move = { dst_only[d].start, src_only[s].start, length };
+        labels[used++] = make_label(move, true);
+        dst_only[d].start += length;
+        src_only[s].start += length;
+        if (dst_only[d].start == dst_only[d].end)
+            ++d;
+        if (src_only[s].start == src_only[s].end)
+            ++s;
+    }
+    *labels_out = labels;
+    *count_out = used;
+
+done:
+    free(ranges);
+    return status;
+}
+
+static size_t add_node(ir_plan *plan, node value)
+{
+    if (plan->node_count == plan->node_capacity) {
+        node *nodes = grow_array(plan->nodes, sizeof(*plan->nodes), &plan->node_capacity);
+        if (!nodes)
+            return NONE;
+        plan->nodes = nodes;
+    }
+    if (value.depth > plan->depth)
+        plan->depth = value.depth;
+    size_t id = plan->node_count++;
+    plan->nodes[id] = value;
+    return id;
+}
+
+static size_t concat(ir_plan *plan, size_t first, size_t second)
+{
+    const node *a = &plan->nodes[first], *b = &plan->nodes[second];
+    size_t depth = a->depth > b->depth ? a->depth : b->depth;
+    return add_node(plan, (node){
+        .kind = CONCAT, .edges = a->edges + b->edges, .depth = depth + 1,
+        .has_virtual = a->has_virtual || b->has_virtual, .as.concat = { first, second }
+    });
+}
+
+/* A source-row winner appends its slices in descending offset order.
+ * A destination-row winner prepends them in ascending offset order. */
+static bool extend_path(ir_plan *plan, label *loser, const label *winner,
+                        enum row row, size_t start, size_t stride, size_t passes)
+{
+    size_t child = winner->path;
+    size_t part = child;
+    if (start || passes > 1) {
+        const node *parent = &plan->nodes[child];
+        part = add_node(plan, (node){
+            .kind = REPEAT, .edges = parent->edges * passes, .depth = parent->depth + 1,
+            .has_virtual = parent->has_virtual,
+            .as.repeat = { child, start, stride, row == SOURCE }
+        });
+        if (part == NONE)
+            return false;
+    }
+    loser->path = row == SOURCE ? concat(plan, loser->path, part)
+                               : concat(plan, part, loser->path);
+    return loser->path != NONE;
+}
+
+static void remove_label(label *labels, enum row row, size_t *tail, size_t id)
+{
+    link entry = labels[id].links[row];
+    if (entry.prev != NONE)
+        labels[entry.prev].links[row].next = entry.next;
+    if (entry.next != NONE)
+        labels[entry.next].links[row].prev = entry.prev;
+    else
+        *tail = entry.prev;
+}
+
+static void insert_after(label *labels, enum row row, size_t *tail, size_t at, size_t id)
+{
+    size_t next = labels[at].links[row].next;
+    labels[id].links[row] = (link){ at, next };
+    labels[at].links[row].next = id;
+    if (next != NONE)
+        labels[next].links[row].prev = id;
+    else
+        *tail = id;
+}
+
+static bool contract_phase(ir_plan *plan, label *labels, size_t tails[2], enum row row)
+{
+    enum row other = row == SOURCE ? DESTINATION : SOURCE;
+    size_t winner = tails[row];
+    size_t width = labels[winner].width;
+    size_t pass_width = 0;
+    for (size_t i = tails[other]; i != winner && pass_width < width;
+         i = labels[i].links[other].prev)
+        pass_width += labels[i].width;
+
+    if (pass_width < width) {
+        /* Full passes restore the opposite row's order. */
+        size_t passes = (width - 1) / pass_width;
+        size_t end = width;
+        for (size_t i = tails[other]; i != winner; i = labels[i].links[other].prev) {
+            end -= labels[i].width;
+            size_t start = row == SOURCE ? end : end - (passes - 1) * pass_width;
+            if (!extend_path(plan, &labels[i], &labels[winner], row, start, pass_width, passes))
+                return false;
+        }
+        labels[winner].width -= passes * pass_width;
+    }
+
+    /* At most one partial pass remains in this phase. */
+    while (labels[winner].width > labels[tails[other]].width) {
+        size_t loser = tails[other];
+        labels[winner].width -= labels[loser].width;
+        if (!extend_path(plan, &labels[loser], &labels[winner], row, labels[winner].width, 0, 1))
+            return false;
+        remove_label(labels, other, &tails[other], loser);
+        insert_after(labels, other, &tails[other], winner, loser);
+    }
+    return true;
+}
+
+static ir_status reduce(ir_plan *plan, label *labels, size_t count)
+{
+    range *order = array_alloc(count, sizeof(*order));
+    plan->groups = array_alloc(count, sizeof(*plan->groups));
+    if (!order || !plan->groups) {
+        free(order);
+        return IR_NOMEM;
+    }
+    size_t tails[2];
+    for (int row = SOURCE; row <= DESTINATION; ++row) {
+        for (size_t i = 0; i < count; ++i) {
+            ir_move move = labels[i].move;
+            order[i] = (range){ row == SOURCE ? move.src : move.dst, 0, i };
+        }
+        qsort(order, count, sizeof(*order), compare_ranges);
+        for (size_t i = 0; i < count; ++i) {
+            size_t prev = i ? order[i - 1].label : NONE;
+            size_t next = i + 1 < count ? order[i + 1].label : NONE;
+            labels[order[i].label].links[row] = (link){ prev, next };
+        }
+        tails[row] = order[count - 1].label;
+    }
+    free(order);
+    for (size_t i = 0; i < count; ++i) {
+        labels[i].path = add_node(plan, (node){
+            .kind = LEAF, .edges = 1, .depth = 1,
+            .has_virtual = labels[i].virtual_edge, .as.leaf = labels[i].move
+        });
+        if (labels[i].path == NONE)
+            return IR_NOMEM;
+    }
+
+    /* Both rows cover the same active prefix. Physical addresses live in leaves. */
+    while (tails[SOURCE] != NONE) {
+        size_t a = tails[SOURCE], b = tails[DESTINATION];
+        if (a == b) {
+            plan->groups[plan->group_count++] = (group){ labels[a].width, labels[a].path };
+            remove_label(labels, SOURCE, &tails[SOURCE], a);
+            remove_label(labels, DESTINATION, &tails[DESTINATION], a);
+        } else if (labels[a].width == labels[b].width) {
+            labels[b].path = concat(plan, labels[b].path, labels[a].path);
+            if (labels[b].path == NONE)
+                return IR_NOMEM;
+            remove_label(labels, SOURCE, &tails[SOURCE], a);
+            remove_label(labels, DESTINATION, &tails[DESTINATION], b);
+            insert_after(labels, DESTINATION, &tails[DESTINATION], a, b);
+            remove_label(labels, DESTINATION, &tails[DESTINATION], a);
+        } else {
+            enum row winner = labels[a].width > labels[b].width ? SOURCE : DESTINATION;
+            if (!contract_phase(plan, labels, tails, winner))
+                return IR_NOMEM;
+        }
+    }
+    return IR_OK;
+}
+
+ir_status ir_plan_build(ir_plan **out, size_t buffer_size, const ir_move *moves, size_t count)
+{
+    if (!out)
+        return IR_INVALID;
+    *out = NULL;
+    if (count && !moves)
+        return IR_INVALID;
+    ir_plan *plan = calloc(1, sizeof(*plan));
+    if (!plan)
+        return IR_NOMEM;
+    plan->buffer_size = buffer_size;
+
+    label *labels = NULL;
+    size_t complete = 0;
+    ir_status status = count ? prepare_labels(plan, moves, count, &labels, &complete) : IR_OK;
+    if (status == IR_OK && complete)
+        status = reduce(plan, labels, complete);
+    free(labels);
+    if (status != IR_OK) {
+        ir_plan_destroy(plan);
+        return status;
+    }
+    *out = plan;
+    return IR_OK;
+}
+
+void ir_plan_destroy(ir_plan *plan)
+{
+    if (plan) {
+        free(plan->wave_copies);
+        free(plan->nodes);
+        free(plan->groups);
+        free(plan);
+    }
+}
+
+/* Visit edge ranks [lo, hi) in reverse. Each stack entry is a pending subtree
+ * or the remaining prefix of a repetition. Storage depends on DAG depth. */
+typedef struct {
+    size_t node, offset, lo, hi;
+} frame;
+
+static size_t repeat_offset(const node *n, size_t repetition)
+{
+    size_t distance = repetition * n->as.repeat.stride;
+    return n->as.repeat.descending ? n->as.repeat.start - distance
+                                  : n->as.repeat.start + distance;
+}
+
+static void copy_leaf(unsigned char *buffer, const node *leaf, size_t offset, size_t width)
+{
+    ir_move move = leaf->as.leaf;
+    memmove(buffer + move.dst + offset, buffer + move.src + offset, width);
+}
+
+static void copy_reverse(const ir_plan *plan, unsigned char *buffer, frame *stack,
+                         frame root, size_t width)
+{
+    if (root.lo == root.hi)
+        return;
+    size_t used = 0;
+    stack[used++] = root;
+    while (used) {
+        frame f = stack[--used];
+        const node *n = &plan->nodes[f.node];
+        if (n->kind == LEAF) {
+            if (!n->has_virtual)
+                copy_leaf(buffer, n, f.offset, width);
+        } else if (n->kind == CONCAT) {
+            size_t first = n->as.concat.first;
+            size_t mid = plan->nodes[first].edges;
+            /* Push the earlier child first so the later child executes first. */
+            if (f.lo < mid)
+                stack[used++] = (frame){ first, f.offset, f.lo, min_size(f.hi, mid) };
+            if (f.hi > mid)
+                stack[used++] = (frame){ n->as.concat.second, f.offset,
+                                        f.lo > mid ? f.lo - mid : 0, f.hi - mid };
+        } else {
+            size_t child = n->as.repeat.child;
+            const node *part = &plan->nodes[child];
+            if (part->kind == LEAF && n->as.repeat.stride == width) {
+                /* Consecutive slices of one translation can share a memmove. */
+                if (!part->has_virtual) {
+                    size_t index = n->as.repeat.descending ? f.hi - 1 : f.lo;
+                    copy_leaf(buffer, part, f.offset + repeat_offset(n, index), (f.hi - f.lo) * width);
+                }
+                continue;
+            }
+            size_t index = (f.hi - 1) / part->edges;
+            size_t base = index * part->edges;
+            if (f.lo < base)
+                stack[used++] = (frame){ f.node, f.offset, f.lo, base };
+            stack[used++] = (frame){ child, f.offset + repeat_offset(n, index),
+                                    f.lo > base ? f.lo - base : 0, f.hi - base };
+        }
+    }
+}
+
+static size_t first_virtual(const ir_plan *plan, size_t id)
+{
+    size_t rank = 0;
+    for (;;) {
+        const node *n = &plan->nodes[id];
+        if (n->kind == LEAF)
+            return rank;
+        if (n->kind == REPEAT) {
+            id = n->as.repeat.child;
+        } else {
+            size_t first = n->as.concat.first;
+            if (plan->nodes[first].has_virtual) {
+                id = first;
+            } else {
+                rank += plan->nodes[first].edges;
+                id = n->as.concat.second;
+            }
+        }
+    }
+}
+
+static ir_move first_edge(const ir_plan *plan, size_t id)
+{
+    size_t offset = 0;
+    for (;;) {
+        const node *n = &plan->nodes[id];
+        if (n->kind == LEAF) {
+            ir_move move = n->as.leaf;
+            return (ir_move){ move.src + offset, move.dst + offset, 0 };
+        }
+        if (n->kind == CONCAT) {
+            id = n->as.concat.first;
+        } else {
+            offset += n->as.repeat.start;
+            id = n->as.repeat.child;
+        }
+    }
+}
+
+static void swap_cycle_pair(unsigned char *restrict a, unsigned char *restrict b, size_t width)
+{
+    while (width >= sizeof(size_t)) {
+        size_t saved;
+        memcpy(&saved, a, sizeof(saved));
+        memcpy(a, b, sizeof(saved));
+        memcpy(b, &saved, sizeof(saved));
+        a += sizeof(saved);
+        b += sizeof(saved);
+        width -= sizeof(saved);
+    }
+    while (width) {
+        unsigned char saved = *a;
+        *a++ = *b;
+        *b++ = saved;
+        --width;
+    }
+}
+
+static void execute_closed(const ir_plan *plan, unsigned char *buffer, frame *stack, group g)
+{
+    ir_move first = first_edge(plan, g.path);
+    size_t edges = plan->nodes[g.path].edges;
+    if (edges == 2) {
+        /* The two ranges belong to disjoint positions in a group of swaps. */
+        swap_cycle_pair(buffer + first.src, buffer + first.dst, g.width);
+        return;
+    }
+    for (size_t offset = 0; offset < g.width;) {
+        size_t saved;
+        size_t width = min_size(g.width - offset, sizeof(saved));
+        memcpy(&saved, buffer + first.src + offset, width);
+        copy_reverse(plan, buffer, stack, (frame){ g.path, offset, 1, edges }, width);
+        memcpy(buffer + first.dst + offset, &saved, width);
+        offset += width;
+    }
+}
+
+ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size)
+{
+    if (!plan || buffer_size < plan->buffer_size)
+        return IR_INVALID;
+    if (!plan->direct.length && !plan->wave_copy_count && !plan->group_count)
+        return IR_OK;
+    if (!buffer)
+        return IR_INVALID;
+    unsigned char *bytes = buffer;
+    if (plan->direct.length) {
+        ir_move move = plan->direct;
+        memmove(bytes + move.dst, bytes + move.src, move.length);
+        return IR_OK;
+    }
+
+    frame *stack = NULL;
+    if (plan->group_count) {
+        stack = array_alloc(plan->depth, sizeof(*stack));
+        if (!stack)
+            return IR_NOMEM;
+    }
+    for (size_t i = 0; i < plan->wave_copy_count; ++i) {
+        ir_move move = plan->wave_copies[i];
+        memmove(bytes + move.dst, bytes + move.src, move.length);
+    }
+    for (size_t i = 0; i < plan->group_count; ++i) {
+        group g = plan->groups[i];
+        const node *root = &plan->nodes[g.path];
+        if (root->has_virtual) {
+            if (plan->wave_copy_count)
+                continue;
+            /* Cut the cycle at a virtual edge, then copy toward each path start. */
+            size_t cut = first_virtual(plan, g.path);
+            copy_reverse(plan, bytes, stack, (frame){ g.path, 0, 0, cut }, g.width);
+            copy_reverse(plan, bytes, stack, (frame){ g.path, 0, cut + 1, root->edges }, g.width);
+        } else {
+            execute_closed(plan, bytes, stack, g);
+        }
+    }
+    free(stack);
+    return IR_OK;
+}
