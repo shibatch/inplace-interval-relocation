@@ -2,7 +2,7 @@
 
 Move several byte ranges in one buffer, even when a destination overlaps another source. Each move reads the original bytes. Positions outside the destinations keep their values. Build the plan once and reuse it on buffers with the same layout.
 
-[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Errors](#errors) · [Plan statistics](#plan-statistics) · [Benchmarks](#single-thread-benchmarks)
+[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Errors](#errors) · [Plan statistics](#plan-statistics) · [Methods](#what-the-methods-do) · [Benchmarks](#single-thread-benchmarks)
 
 ## Quick start
 
@@ -66,25 +66,25 @@ Plan(size_t bytes, const std::vector<Move>& moves,
      bool blocking = true);
 ```
 
-Construction validates the layout and compiles the copy order without accessing the data. The plan owns the compiled program. The move and threshold lists can go out of scope immediately. The plan releases its storage automatically on destruction.
+The managed buffer holds the data to rearrange (the payload). Scratch is a separate writable buffer for temporary copies. A worker is one thread executing the plan. Its private temporary is a machine word used to hold a value. Its slot is the part of external scratch assigned to it. Construction validates the layout and compiles the copy order without accessing the data. The plan owns the compiled program. The move and threshold lists can go out of scope immediately. The plan releases its storage automatically on destruction.
 
 | Argument | Meaning |
 | --- | --- |
 | `bytes` | Size of the managed buffer, including gaps. Execution requires at least this many bytes. |
 | `moves` | Simultaneous copies as defined above. A changed layout requires a new plan. |
 | `scratch` | Maximum external scratch **per worker**. The planner rounds it down to a multiple of `unit`. No scratch pointer is needed during planning. |
-| `thresholds` | Intermediate limits for Reuse. Values must be aligned to `unit`, strictly decreasing and greater than the rounded budget. A zero effective budget ignores the list. |
+| `thresholds` | A stage plans part of the relocation and passes unfinished moves to the next stage. Each threshold tells the planner when to stop simplifying the current stage, measured in bytes still active. Values must be aligned to `unit`, strictly decreasing and greater than the rounded budget. A zero effective budget ignores the list. |
 | `unit` | Positive granularity. Every offset and length must be a multiple of it. For example, with `unit = 4`, an offset of 12 still means byte 12. |
-| `policy` | `Policy::FirstReturn` uses interval reduction. On partial layouts, `Policy::PreferWaves` also tries copying backward from safe destinations. It keeps the original plan unless the bounded search covers every move. |
+| `policy` | `Policy::FirstReturn` shortens intervals and records how data travels through removed positions. When the sets of source and destination positions differ (a partial layout), `Policy::PreferWaves` also tries reverse waves. Each wave copies into destinations whose old values are no longer needed, making more destinations safe for the next round. It keeps the original plan unless the bounded search covers every move. |
 | `blocking` | Allow the compiler to combine compatible narrow copies in a repeated body using the scratch budget. Set to `false` to disable this optimization. |
 
-Choose one of these constructors for a buffer of `n` bytes and a move list named `moves`.
+The following names describe argument choices for the same constructor. A path follows successive moves from source to destination. Its start is the first source on the path. A cycle is a path that comes back to its starting point. Choose one of these configurations for a buffer of `n` bytes and a move list named `moves`.
 
 | Goal | Constructor | Behavior |
 | --- | --- | --- |
-| No external scratch | `Plan(n, moves)` | Cycle uses a private temporary. |
-| Write each moved destination once | `Plan(n, moves, 4096)` | Snapshot can use up to 4 KiB to widen transfers. |
-| Reduce small transfers when extra writes are acceptable | `Plan(n, moves, 4096, {4194304, 262144, 32768})` | Reuse processes successive stages with the same 4 KiB slot. |
+| No external scratch | `Plan(n, moves)` | **Cycle** uses a private temporary to follow each cycle backward. An open path can simply be copied backward. |
+| Write each moved destination once | `Plan(n, moves, 4096)` | **Snapshot** saves the starts of the remaining paths together in up to 4 KiB. |
+| Reduce small transfers when extra writes are acceptable | `Plan(n, moves, 4096, {4194304, 262144, 32768})` | **Reuse** processes a piece of a path in a 4 KiB slot, then frees that slot for the next piece. Later stages finish pending moves. |
 
 Reuse applies when sources and destinations cover the same set of bytes. Otherwise the layout is partial and the planner skips the intermediate stages. The default constructor arguments are enough for the partial layout in the quick start.
 
@@ -150,19 +150,19 @@ Both execution methods return `void`. A successful call has completed all moves.
 
 ### Plan statistics
 
-All queries below are available immediately after construction. They describe one execution without reading or modifying any payload. Counts and byte sizes return `size_t`. Both write amplification (WA) ratios return `double` and yield NaN when `movedBytes() == 0`.
+All queries below are available immediately after construction. They describe one execution without reading or modifying any payload. Counts and byte sizes return `size_t`. Write amplification (WA) measures bytes written per byte moved. Both ratios return `double` and yield NaN when `movedBytes() == 0`.
 
 | Method | Result |
 | --- | --- |
 | `movedBytes()` | Sum of nonidentity lengths. This is the denominator for both WA ratios. |
 | `peakScratch()` | Required external bytes per worker, excluding metadata, interpreter stack and private word. |
-| `finalSnapshot()` | Bytes saved together at the terminal checkpoint. |
+| `finalSnapshot()` | Bytes saved together at the start of the final stage after its reduction. |
 | `managedWrites()`, `scratchWrites()` | Cumulative bytes written to the payload and to external scratch, respectively. Slot reuse can make scratch writes much larger than peak storage. |
 | `managedWA()`, `inclusiveWA()` | Managed writes alone, or managed plus external scratch writes, divided by moved bytes. Both exclude private-word saves. |
-| `transfers()`, `copyBytes()` | Number of dynamic copies and sum of their widths, including private saves. |
+| `transfers()`, `copyBytes()` | Number of dynamic copies and sum of their widths, including saves to private temporaries. |
 | `managedCalls()`, `scratchSaves()`, `privateSaves()` | Dynamic copies by destination. Their sum equals `transfers()`. |
-| `records()`, `stages()`, `waves()` | Planning records across stages, reductions performed and reverse frontiers committed. |
-| `cycleGroups()`, `activePaths()`, `managedRanges()` | Emitted cycle groups, terminal open paths and logical managed ranges before compiler optimizations. |
+| `records()`, `stages()`, `waves()` | Planning records across stages, reductions performed and rounds of reverse copying used. |
+| `cycleGroups()`, `activePaths()`, `managedRanges()` | Groups of cycles with the same sequence of moves, paths left open at the final stopping threshold and managed ranges before adjacent copies are combined. |
 
 <details>
 <summary>Inspecting the compiled program</summary>
@@ -179,7 +179,7 @@ All queries below are available immediately after construction. They describe on
 
 ## Execution and planning costs
 
-The planner represents paths by concatenation and repetition. A loop calls its body with a shifted data pointer and the same scratch pointer. An instruction stored once may execute millions of times. For R intervals of maximum length L in units, the basic plan has P = O(R² log(1 + L)) records and takes O(R log(1 + R) + P) time to construct. Reuse can invoke the planner at several stages.
+The planner joins shorter paths (concatenation) or repeats a path at successive offsets (repetition). Each planning record stores one such description or identifies a group of cycles. A loop calls its body with a shifted data pointer and the same scratch pointer. An instruction stored once may execute millions of times. For R intervals of maximum length L in units, the basic plan has P = O(R² log(1 + L)) records and takes O(R log(1 + R) + P) time to construct. Reuse can invoke the planner at several stages.
 
 Logical bytes written do not measure cache misses or DRAM traffic.
 
@@ -208,19 +208,54 @@ This research sample accompanies Naoki Shibata’s *Compressed Planning for In-P
 
 ## Single-thread benchmarks
 
-The layout names describe adjacent exchanges (Equal, Skew, Near-equal, Fibonacci and Coprime), a three-block permutation and deterministic shuffles of unequal intervals (Random). Random 1024 means a shuffle of 1,024 unequal intervals.
+### What the methods do
 
-**Random 1024** illustrates why transfer width matters. With 4 KiB available, Snapshot leaves 833 active paths and issues 202,277,531 transfers. Reuse issues 392,537 with the same capacity. The full-buffer reference uses 555,226,614 bytes of scratch.
+The **managed buffer** is the array being rearranged. **Scratch** is separate temporary storage supplied by the caller. A **path** follows data from one position to the next. For example, if A must go to B and B to C, copying B to C first protects the original B. The start is the first source on a path. A path that returns to its start is a **cycle**. A slice groups adjacent bytes that follow the same sequence of moves. The pending value is the original content of the last source on that path, still owed to its final destination. A slot is one worker’s portion of scratch.
 
-**Fibonacci swap** illustrates a different tradeoff. Snapshot and Rotate issue nearly the same number of copies. Snapshot writes about one third as many logical bytes including scratch. Rotate was faster in both CPU builds.
+Cycle, Snapshot and Reuse are three ways to construct a `Plan`. Full, Rotate and Wave are reference routines in [benchmark.cpp](benchmark.cpp). Only the first three are available through the public API.
+
+| Method | How it moves data | External scratch |
+| --- | --- | --- |
+| **Cycle** | Continue planning until every path closes. Save one value in a private temporary and copy backward around each cycle. An artificial edge used to close an open path is skipped, so that path needs no save. | None |
+| **Snapshot** | Stop once the starts of all remaining paths fit together. Save those starts, then work backward along each path. Each moved destination is written once. | One bounded buffer |
+| **Reuse** | On a layout that rearranges the same set of positions, stop earlier. Process a slice of one path, put its pending value back at the start and reuse the slot for the next slice. Later stages finish the pending moves. Some positions are written more than once. | Same per-worker limit as Snapshot |
+| **Full** | Copy the entire original buffer to scratch. For each request, copy its source from that saved image to the requested destination. | As large as the original buffer |
+| **Rotate** | Exchange two adjacent blocks by swapping equally sized portions in chunks. When the shorter side fits, save it, shift the other side and restore the saved bytes. | One bounded buffer |
+| **Wave** | For a one-byte left rotation (Left), save the first byte, shift each following byte one position left in a separate call and restore the first byte at the end. | One byte |
+
+**Snapshot and Full save different data.** On Random 1024, a shuffle of 1,024 blocks, Snapshot saves 4,090 bytes covering the starts of 833 remaining paths. Full saves 555,226,614 bytes. Both write each destination once. Reuse uses a 4,096-byte slot repeatedly and writes 4,474,562 extra bytes to the managed buffer. Snapshot and Reuse may also use free scratch for wider copies, even if no path starts remain to be saved.
+
+### What the layouts mean
+
+B means bytes. One KiB is 1,024 bytes, one MiB is 1,024 KiB and one GiB is 1,024 MiB. In an adjacent exchange, the original blocks A and B trade places without changing the byte order inside either block. Set `m = 16,777,216` bytes.
+
+| Name | Input |
+| --- | --- |
+| Equal swap, Skew swap, Near-equal swap | Adjacent exchanges with lengths `(m, m)`, `(m, 1)` and `(m + 1, m)`, respectively. |
+| Fibonacci swap | Exchange 9,227,465 and 14,930,352 bytes, two consecutive Fibonacci numbers. |
+| Coprime rotation | Exchange 2,097,152 and 2,097,151 bytes. Their greatest common divisor is one, so the permutation has a single cycle. |
+| Left | Move the first byte of a 4 MiB buffer to the end and shift the rest left by one byte. |
+| Three blocks | Rearrange ABC into CAB using three move records. |
+| Random 16, 64, 256 or 1024 | Shuffle that many adjacent blocks, each between 32 KiB and 1 MiB. The number counts blocks. |
+| Gaps 64 | Shuffle 64 blocks with independently chosen gaps before the source and destination blocks. |
+| Capture-254, Capture-261, Capture-109 | Recorded moves between memory pools in the Vulformer inference engine. The suffix counts input moves. Only planning statistics are reported for these captures. |
+
+### Reading the results
+
+A **transfer** is one contiguous copy, including a save or restore. Write amplification (WA) measures logical bytes written per byte moved. **Managed WA** divides bytes written to the managed buffer by bytes requested to move, excluding identity requests. **Inclusive WA** adds scratch writes to the numerator. Private temporary saves count as transfers and are excluded from both write ratios. Plain **WA** in the tables means inclusive WA. A value of 1 means one logical byte written per byte moved.
+
+The **Suite** column identifies separate measurement runs. **Policy** compares the three plan settings. **Comparison** runs a separate set of trials including specialized routines and Full. **Extra** extends the comparison to four more layouts. Repeated rows belong to independent runs. Snapshot, Reuse and Rotate have a 4 KiB limit per worker except on Left, where it is one byte. Reuse uses intermediate stopping thresholds of 4 MiB, 256 KiB and 32 KiB unless a table varies them.
+
+**Standard** uses system copy routines. **Shared** uses the same overlap-safe byte loop for every method. **Build** measures plan construction. **Execute** measures applying a plan or running a reference routine. **Total** includes both phases. A dash in Build means the method has no planning step. Times are medians in milliseconds (ms), calculated separately for each column. **Q1–Q3** spans the 25th to 75th percentiles, the middle half of the measured times.
+
 
 The test environment was a virtualized x86-64 Linux host reporting AMD EPYC 9V74, GCC 14.2 and glibc 2.41. Serial runs used logical CPU 2, `-O3 -fno-builtin-memmove`, 64-byte aligned buffers and a monotonic clock. Every trial starts from deterministic data. We checked all bytes after each call. Initialization, checking and destruction are outside timing. Fresh plans are built before execution. Build, execution and total times are summarized independently.
 
-Times are in milliseconds. Ranges show Q1–Q3 using inclusive interpolation. One warm-up per method precedes five trials unless otherwise indicated. The order rotates each round.
+Quartiles use linear interpolation with the minimum and maximum at the endpoints. One warm-up per method precedes five trials unless otherwise indicated. The order rotates each round.
 
 ### Execution time and write amplification
 
-Each cell gives **execution ms / inclusive WA**. Cycle uses no external scratch. Snapshot and Reuse have a 4 KiB limit. The standard copy build uses the system routines. Rows from the policy, comparison and extra suites are labeled separately. A dash means the case was omitted.
+Each cell gives **execution ms / inclusive WA**. These trials use Standard copies. A dash marks an unmeasured combination. On Random 1024, Reuse reduces the number of transfers from 202,277,531 for Snapshot to 392,537.
 
 | Suite | Layout | Cycle | Snapshot | Reuse | Full |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -240,7 +275,7 @@ Each cell gives **execution ms / inclusive WA**. Cycle uses no external scratch.
 
 ### Specialized rotation and logical writes
 
-Rotate swaps equal tiles and continues on the residual pair of blocks. Full copies the entire payload to separate storage and scatters it back. Wave implements a one-byte left rotation one transfer at a time. Left uses one byte of scratch. The three exchanges below use up to 4 KiB. The counting build checks the addresses and lengths of the Equal transfers in execution order.
+Managed B and Scratch B count cumulative bytes written to each region. On Fibonacci swap, Snapshot and Rotate issue nearly the same number of transfers. Snapshot writes about one third as much logical data in total. Rotate still ran faster on this CPU. In a separate untimed run we recorded each source, destination and length in execution order. The three Equal swap sequences (traces) were identical.
 
 | Layout | Method | Transfers | Managed B | Scratch B | Managed WA | Inclusive WA |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -269,7 +304,7 @@ Standard permits memcpy for disjoint baseline copies and uses memmove for planne
 
 ## OpenMP benchmarks
 
-One immutable Reuse plan per layout, standard copies and 4 KiB of separate scratch per worker. Only independent roots and outer iterations run concurrently. Each team size occupied each position three times over 12 measured rounds after warm-up. The clock covers replay, including interpreter setup and synchronization. The baseline is the serial path of this OpenMP build. The speedup is the ratio of medians within this run.
+One immutable Reuse plan per layout, standard copies and 4 KiB of separate scratch per worker. Workers execute independent top-level instruction blocks and outer loop iterations concurrently. Total KiB reports combined scratch reserved for all workers. Each team size occupied each position three times over 12 measured rounds after warm-up. The clock covers replay, including interpreter setup and synchronization. The baseline is the serial path of this OpenMP build. Speedup divides the one-worker median by the indicated team’s median.
 
 | Layout | Workers | Total KiB | Execute | Q1–Q3 | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -393,7 +428,7 @@ The lowest median occurred at four workers on Equal and Random 1024 and two on F
 <details>
 <summary>Plan size and transfer counts for all 14 layouts</summary>
 
-These precomputed counts from the paper evaluation kit use first-return planning. Gaps and the three captures are partial inputs. Their counts require no payload replay and have no corresponding timings here. The optional reverse-wave policy is disabled. Capture units are shown in bytes.
+These precomputed counts from the paper evaluation kit use first-return planning. Gaps and the three captures are partial inputs. Their counts require no payload replay and have no corresponding timings here. The optional reverse-wave policy is disabled. Unit B is the number of bytes per transfer unit. Moved B excludes identity moves. Records, Instructions and Entries count planning records across stages, stored operations and references to top-level operations, respectively. The Transfers column counts the copies when all loops execute.
 
 | Input | Policy | Unit B | Moved B | Records | Instructions | Entries | Transfers | WA |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -440,7 +475,7 @@ These precomputed counts from the paper evaluation kit use first-return planning
 
 ### Sequential reuse details
 
-Intermediate thresholds are 4 MiB, 256 KiB and 32 KiB. Peak is the largest live external slot. Cumulative scratch writes can exceed it many times. Extra managed bytes are writes above the initial moved volume.
+The Stages column counts planning passes including the final pass. Intermediate thresholds are 4 MiB, 256 KiB and 32 KiB. Peak is the largest live external slot. Cumulative scratch writes can exceed it many times. Extra managed bytes are writes above the initial moved volume.
 
 | Layout | Stages | Peak B | Scratch writes B | Extra managed B | Transfers | WA |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -457,6 +492,8 @@ Intermediate thresholds are 4 MiB, 256 KiB and 32 KiB. Peak is the largest live 
 
 <details>
 <summary>Random 1024 threshold sweep with one 4 KiB slot</summary>
+
+A slash separates successive stopping thresholds. For example, 4096/256/32 means three intermediate stages, followed by the final 4 KiB stage. Snapshot skips the intermediate stages. Each threshold measures the remaining active volume. The slot stays at 4 KiB.
 
 | Thresholds (KiB) | Stages | Records | Peak B | Transfers | Managed WA | WA |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
