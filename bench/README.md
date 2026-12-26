@@ -2,6 +2,17 @@
 
 Run these commands at the repository root with Python 3 and GCC. Each builds a temporary executable, generates its inputs and checks the output. The library itself needs neither Python nor these benchmark files.
 
+## Update both reports on Linux
+
+From the repository root, run the following commands. Replace 2 with an available logical CPU. Keep the system idle and use the same power settings throughout.
+
+```sh
+make test
+taskset -c 2 python3 bench/report.py
+```
+
+The script runs all checks and measurements in sequence. It updates the marked sections of [README.md](../README.md) and [BENCHMARKS.md](../BENCHMARKS.md) only after validating all rounds. It prints the directory containing the raw logs under the system temporary directory. Keep these logs outside the repository. Inspect the diff before publishing. Use `python3 bench/report.py --from-dir PATH` to regenerate tables from a completed run.
+
 ## General interval comparison
 
 ```sh
@@ -13,18 +24,24 @@ The first command compares two ways to apply **the same interval list**. Each me
 
 ### Direct
 
-[Direct](direct.cpp) implements backward path traversal and the classical cycle method with a visited bitmap. The [introduction of Dudek, Gawrychowski and Pokorski](https://arxiv.org/abs/2101.03978) describes marking processed elements of a permutation. We adapted that idea to partial interval mappings and added the following optimizations for this benchmark.
+[Direct](direct.cpp) implements backward path traversal and the classical cycle method with a visited bitmap. The [introduction of Dudek, Gawrychowski and Pokorski](https://arxiv.org/pdf/2101.03978#page=1) describes the standard technique of following cycles and marking processed elements. We use one visited bit per buffer byte. The interval index, open-path handling and batching below are part of our implementation.
 
 1. Sort the intervals by destination. Index every 4 KiB page so a destination can be traced back to its source without building a per-byte address table.
 2. Start with destinations whose old bytes are never read. Copy backward until reaching a source outside the destination set. Mark each written position in the bitmap.
 3. Each remaining unvisited destination is on a cycle. Save its byte, move the predecessors into place and restore the saved byte at the end.
 4. During either traversal, track the shortest distance to the end of any range along that route. Adjacent bytes within that distance follow the same route. Process the rest of the batch with bulk copies, up to 4,096 bytes including the first byte.
 
-For example, on a path from A to B to C, Direct copies B to C and A to B. If C also feeds A, Direct saves C first and restores it at A. Finding the next address, marking visits and moving data are interleaved. The Direct object is consumed by one execution.
+For a cycle batch of width `w`, `Direct::walk` saves the first byte in a local variable while it determines the batch width. If `w > 1`, it saves the other `w - 1` bytes in the supplied scratch buffer, moves the intervening ranges with `memmove` and restores the saved range. An open path can be copied backward without a save. Finding the next address, marking visits and moving data are interleaved. The Direct object is consumed by one execution.
 
 ### Fast
 
-[Plan::fast()](../relocation.hpp) is the same call used in the [quick start](../README.md#quick-start). The planner groups neighboring copies and reuses a 4 KiB buffer. For layouts where source and destination sets differ, it tries to fill safe destinations in successive rounds. The benchmark uses the same settings for every layout. The archived runs used the equivalent constructor arguments now wrapped by `Plan::fast()`.
+[Plan::fast()](../relocation.hpp) is the same call used in the [quick start](../README.md#quick-start). The planner groups neighboring copies and reuses a 4 KiB buffer. For layouts where source and destination sets differ, it tries to fill safe destinations in successive rounds. The benchmark uses the same settings for every layout.
+
+### How the two methods use scratch
+
+The timing harness passes the same 4,096-byte allocation to both methods. Equal swap exchanges two 16 MiB ranges in 4,096 pairs of 4 KiB tiles. In each pair Direct saves one byte locally and 4,095 bytes in scratch. Fast saves all 4,096 bytes in scratch. Both can move the tiles in bulk.
+
+On other layouts, Direct can extend a batch only while the adjacent bytes follow the same route at every step. A single narrow range can limit the whole batch. Fast can end a stage early, store pending values in the data buffer and finish the relocation in later stages. The same scratch limit therefore allows different transfer widths and different amounts of data written.
 
 ### Layouts
 
@@ -52,11 +69,13 @@ taskset -c 2 python3 bench/run.py metadata > memory.md 2> allocations.txt
 
 Each direct run uses C++17 at `-O3`, the standard library for bulk transfers and inline assignments for the first byte of a Direct traversal. The clock includes construction and execution for both methods. Preparing the original bytes, allocating the common buffers, checking results and destroying objects are outside the timed region. Each round restores the same input, alternates which method goes first and checks the entire array against an independent result built from the original bytes. The reference array is inaccessible to both methods.
 
-Each raw timing row contains layout, round, method, construction ms, execution ms and total ms. Round zero warms up each method. The table divides the median Direct total by the median Fast total over three measured rounds. Run the command again for an independent repeat. The README includes the first experiment and a repeat after integrating the harness into this repository. The two runs use the same algorithm, inputs and compiler flags.
+Each raw timing row gives the layout, round number, method, construction time, execution time and total elapsed time in milliseconds. For each layout, both methods run once to warm up (round 0). In rounds 1 through 10, Fast goes first in odd rounds and Direct goes first in even rounds. Each method starts with the original data and builds its own index or plan from scratch on every trial.
+
+For each round, divide the Direct total by the Fast total to obtain the speedup. The table summarizes the ten Direct times, ten Fast times and ten paired speedups separately. Each cell shows the median (the mean of the fifth and sixth sorted values) followed by the minimum and maximum. The median speedup can therefore differ from the ratio of the two median times. **Fast wins** counts rounds in which Fast took less time. All ten measurements per method are included. The ranges describe variation on one fixed input per layout, with no change of random seed.
 
 ### Metadata
 
-The metadata command uses a [separate allocation counter](allocation.hpp) so instrumentation stays outside timing runs. It reports live heap bytes requested via scalar C++ `operator new` during construction. Peak is the maximum above the initial baseline. Retained is the amount still live when construction returns. Raw rows contain layout, Direct peak, Direct retained, Plan peak and Plan retained in bytes. These counts exclude the shared input list, payload, external scratch, stack, allocator overhead and execution-time workspace. No metadata limit is imposed.
+The metadata command uses a [separate allocation counter](allocation.hpp) so instrumentation stays outside timing runs. It reports live heap bytes requested via scalar C++ `operator new` during construction. Peak is the maximum above the initial baseline. Retained is the amount still live when construction returns. Raw rows contain layout, Direct peak, Direct retained, Fast peak and Fast retained in bytes. These counts exclude the shared input list, payload, external scratch, stack, allocator overhead and execution-time workspace. No metadata limit is imposed.
 
 ## Other suites
 
@@ -70,4 +89,4 @@ These experiments reproduce individual steps of the paper. Cycle resolves all de
 | `comparison` | Compare with the specialized rotation and full-buffer references |
 | `extended` | Near-equal swap, Three blocks, Random 64 and Random 256 |
 
-Use `--shared` with pairs, policies, comparison or extended to route transfers through the same overlap-safe byte loop. The default uses standard library copies. The comparison suite includes Random 1024. Captured layouts and threshold sweeps in the main README come from the separate paper evaluation kit.
+Use `--shared` with pairs, policies, comparison or extended to route transfers through the same overlap-safe byte loop. The default uses standard library copies. The comparison suite includes Random 1024. The policies, comparison and extended suites each use 12 measured rounds after one warm-up. This balances execution positions for groups of two, three and four methods. The structural tables in BENCHMARKS.md come from the paper evaluation kit.

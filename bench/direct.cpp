@@ -187,7 +187,7 @@ static void measure(const std::string& name, size_t n, const Moves& moves, int) 
 
 /// Read the deterministic fixtures streamed by run.py. Zero trials checks one pair.
 int main(int argc, char** argv) {
-    int trials = argc == 2 ? std::stoi(argv[1]) : 3;
+    int trials = argc == 2 ? std::stoi(argv[1]) : 10;
     std::string name;
     size_t count;
     while (std::cin >> name >> count) {

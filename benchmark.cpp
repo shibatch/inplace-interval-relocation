@@ -218,7 +218,7 @@ public:
     }
     /// Run each method once per round, rotating the first method. A trials value of zero runs
     /// only the counting round.
-    void measure(const std::vector<Method>& methods, int trials=5) {
+    void measure(const std::vector<Method>& methods, int trials=12) {
         for (int t=0; t<=trials; ++t)
             for (size_t i=0; i<methods.size(); ++i) run(methods[(i+t)%methods.size()],t);
     }

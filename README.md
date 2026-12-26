@@ -113,6 +113,8 @@ All queries below are available immediately after construction. They describe on
 
 These declarations expose the controls used in the paper experiments. The quick start sets them internally.
 
+A compiled plan uses three instructions. `Copy` moves one range, `Sequence` runs two instructions in order, and `Repeat` runs a child instruction in a loop. For example, `Instruction::repeat(child, 0, 4096, false, 3)` runs the child at offsets of 0, 4,096 and 8,192 bytes from the current data pointer. The scratch pointer stays fixed.
+
 ```cpp
 enum class Policy { FirstReturn, PreferWaves };
 enum class Space { Data, Scratch, Word };
@@ -175,22 +177,24 @@ This sample accompanies Naoki Shibata’s [Compressed Planning for In-Place Inte
 
 The Random layouts shuffle the stated number of consecutive blocks, each 32 KiB to 1 MiB (1,048,576 bytes). Gaps 64 adds gaps between the blocks. Three blocks moves ABC to CAB. For two adjacent blocks, Equal uses matching sizes, Skew moves one byte to the front, Near-equal uses lengths one byte apart and Fibonacci uses consecutive Fibonacci numbers. [Exact inputs and measurement procedure](bench/README.md#general-interval-comparison)
 
-Times are in milliseconds. Each run reports the median of three trials after warm-up on a virtualized AMD EPYC 9V74 host. Speedup is Direct time divided by Fast time. Values above one favor Fast.
+For each layout we discard one warm-up per method and measure ten rounds on the same input. Each method goes first five times. **Speedup** is Direct time divided by Fast time in the same round. Values above 1× favor Fast. **Fast wins** counts rounds in which Fast took less time. Times and speedups are reported as **median (minimum–maximum)**.
 
-| Layout | Direct ms | Fast ms | Speedup | Repeat Direct ms | Repeat Fast ms | Repeat speedup |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Random 16 | 187.942 | 1.329 | 141.44× | 157.091 | 1.746 | 89.99× |
-| Random 64 | 1,190.140 | 5.905 | 201.55× | 1,005.990 | 8.564 | 117.47× |
-| Random 256 | 5,557.160 | 44.623 | 124.54× | 5,581.980 | 34.043 | 163.97× |
-| Random 1024 | 48,143.100 | 219.697 | 219.13× | 54,962.700 | 282.055 | 194.87× |
-| Gaps 64 | 13.578 | 17.824 | 0.76× | 12.100 | 10.511 | 1.15× |
-| Three blocks | 207.323 | 5.147 | 40.28× | 159.376 | 6.521 | 24.44× |
-| Equal swap | 4.529 | 3.591 | 1.26× | 6.278 | 3.470 | 1.81× |
-| Skew swap | 84.314 | 0.760 | 111.01× | 94.486 | 1.241 | 76.12× |
-| Near-equal swap | 168.675 | 5.958 | 28.31× | 166.862 | 4.997 | 33.39× |
-| Fibonacci swap | 912.024 | 5.513 | 165.44× | 894.871 | 8.470 | 105.66× |
+<!-- direct:start -->
+2026-12-26 · AMD Ryzen 9 7950X 16-Core Processor · logical CPU 2 · Linux 7.0.0-56-generic · g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 · glibc 2.43 · C++17 `-O3`
 
-The largest shuffle, Random 1024, moves 555 million bytes. Its long cycles make Direct follow many individual positions. Equal swap has short cycles that Direct can batch efficiently. On Gaps 64 the faster method changed between runs.
+| Layout | Direct (ms) | Fast (ms) | Speedup | Fast wins |
+|---|---:|---:|---:|---:|
+| Equal swap | 2.456 (2.437–3.804) | 1.529 (1.504–1.564) | 1.61× (1.56×–2.50×) | 10/10 |
+| Skew swap | 55.320 (55.294–55.502) | 0.235 (0.224–0.251) | 235.88× (220.80×–247.24×) | 10/10 |
+| Near-equal swap | 107.182 (107.146–107.597) | 1.740 (1.642–2.643) | 61.60× (40.57×–65.27×) | 10/10 |
+| Fibonacci swap | 195.538 (194.736–198.017) | 1.340 (1.211–1.409) | 146.50× (138.42×–160.94×) | 10/10 |
+| Three blocks | 100.716 (100.341–100.946) | 1.959 (1.865–2.018) | 51.35× (49.87×–54.10×) | 10/10 |
+| Random 16 | 43.623 (43.493–43.828) | 0.438 (0.429–0.452) | 99.66× (96.13×–101.81×) | 10/10 |
+| Random 64 | 262.707 (260.415–264.509) | 2.619 (2.498–3.231) | 100.29× (81.71×–105.44×) | 10/10 |
+| Gaps 64 | 4.685 (4.562–4.850) | 3.102 (3.027–3.184) | 1.51× (1.43×–1.58×) | 10/10 |
+| Random 256 | 2,057.935 (2,056.970–2,058.890) | 17.555 (17.307–17.781) | 117.24× (115.75×–118.85×) | 10/10 |
+| Random 1024 | 11,225.050 (11,208.700–11,239.800) | 90.426 (90.199–91.124) | 124.16× (123.17×–124.42×) | 10/10 |
+<!-- direct:end -->
 
 <details>
 <summary>Peak and retained metadata for all ten layouts</summary>
@@ -212,4 +216,4 @@ Peak is the largest amount of live heap storage requested during construction. R
 
 </details>
 
-Run `python3 bench/run.py direct` to measure times and `python3 bench/run.py metadata` to measure storage. The [benchmark guide](bench/README.md) covers reproduction and the separate research experiments.
+[Detailed results](BENCHMARKS.md) cover the paper’s schedules, write counts and scratch requirements. The [benchmark guide](bench/README.md) explains how to reproduce the measurements.
