@@ -1,0 +1,2122 @@
+# Vulkan relocation benchmarks
+
+The [Vulkan sample](vulkan/README.md) describes the build, API, device requirements, and reproduction commands. These measurements use the standalone port of Vulformer [PR #512](https://github.com/shibatch/vulformer/pull/512).
+
+## Environment and protocol
+
+- NVIDIA GeForce RTX 5060 Ti, NVIDIA driver 595.112.07, Vulkan 1.4.329, 64-bit timestamps.
+- Intel Arc A770 (DG2), ANV Mesa 26.2.4-1ubuntu1~26.04.1, Vulkan 1.4.354, 36-bit timestamps.
+- AMD Ryzen 9 7950X, x86-64 Linux, and glibc 2.43. The benchmark process was pinned to one host CPU. The sample was built with CMake Release (`-O3 -DNDEBUG`) and Vulkan 1.2 shaders compiled with `glslc --target-env=vulkan1.2 -O`.
+- Each device/layout pair starts a fresh process in the main and ablation suites. The driver shuffles the initial method order with a fixed seed per layout and rotates that order each round. Each profile has one first observation and three repeated observations. The first observation is the first for that profile in its process. Profiles can share Vulkan pipeline and driver caches. Tables show the independent medians and observed minima and maxima. A sum of component medians can differ from the median total. The scratch and WA controls use the same seeded order and a fresh process per profile to contain per-profile device failures.
+- Input generation, backing and scratch allocations, data restoration, and the independent whole-backing reference and verification all sit outside the timing interval. The harness compares every word in every backing, including holes and guards, after each measurement. External Vulkan validation layers were disabled. The normal command-bound and write-budget checks are enabled.
+
+## Timing and traffic definitions
+
+**Plan** covers validation and compressed reduction. **Schedule** covers selecting and lowering a DAG partition, waves, or ordered program. **Record** covers recording the Vulkan command buffer, including encoding GPU metadata and obtaining pipelines as needed. The Full and Rotate controls have no compressed plan or schedule. Their recording times include control-specific setup from the original moves. **GPU** is the device timestamp interval around the movement commands and their barriers. **Total** starts just before planning, or before recording for Full and Rotate, and ends when the completion fence returns. Total includes queue submission and waiting.
+
+**Moved bytes** are the nonidentity destination volume. **Managed writes** count writes into backings, including provisional reuse writes. **Scratch writes** count bytes saved across the entire operation, while **peak scratch** measures the largest live external scratch extent reported by the schedule. Managed WA divides managed writes by moved bytes. Total WA divides managed plus scratch writes by moved bytes. These are logical payload counters. Actual DRAM or PCIe traffic depends on the driver, caches, and hardware.
+
+**Logical transfers** count the program copies and wave operations plus the per-word cursor writes, including its scratch saves. Full counts copies into the snapshot and from it into destinations. Rotate reports word transfers. **Movement commands** count recorded `vkCmdCopyBuffer` calls and dispatches. A copy command can contain many regions. The barrier count covers the recorded movement synchronization. The command bound is the planner's conservative bound. The two stand-alone comparison controls report zero for that field because they have no compressed schedule.
+
+## Inputs and policies
+
+For the paper-scale synthetic layouts, every source, destination, and length in the CPU fixture is multiplied by four to preserve the geometry at the Vulkan sample's word granularity. Coprime rotation uses adjacent blocks of 2²¹ and 2²¹ − 1 words to preserve the published adjacent-block geometry and its single long cycle. The smaller Near-equal swap control has adjacent blocks of 32,768 and 32,769 words. Other generated layouts cover opposite directions and three displacements for a 64 MiB overlapping shift, single-cycle rotation and independent aligned or word-aligned permutations. The capture rows use the archived byte ranges with buffer IDs compacted. Each backing extends to its largest source or destination endpoint. Independent guards are outside these extents.
+
+- **Auto** selects the PR #512 production schedule at the stated grant and write limit. The default grant is 1,048,576 bytes and the total WA cap is 2.000. **DAG** controls for schedule selection at the same grant and cap. It includes private-word cycles and eligible boundary staging. The zero-grant Auto profiles also show execution without external scratch.
+- **Full** freezes all declared backing bytes, including holes. It then copies each destination from the frozen source view. Its grant equals the sum of backing extents. The table omits a WA cap for this method. Even a source-only gap or unaffected range may contribute bytes to the snapshot.
+- **Snapshot**, **Reuse**, and **waves** request the corresponding schedule families at the same grant and cap. Reuse may select one-stage Snapshot. The result reports the actual route. When a bounded wave trial fails, Auto can still find a snapshot or reuse program. In those rows the reason records the wave limit. An ineligible or rejected forced family can return a reason and execute the cursor.
+- **Rotate** specializes a single adjacent two-block exchange with the Vulformer tiled rotation shader, using at most the listed scratch grant. Its initial record includes rotation-specific pipeline setup.
+- **Ablations** change one selection or lowering constraint. `fixed` uses checkpoints at fixed thresholds of 32 KiB, 256 KiB, and 4 MiB when they fit the layout. `no-chain` removes the ordered chain dispatch. `no-block` disables Repeat blocking and widening. `no-boundary` disables boundary scratch for overlapping moves. `wave128` fixes the wave exploration ceiling to 128. `logical-limit` tests the 16,384 limit against logical calls instead of physical movement commands. An ablation can change the selected route. For inputs where it changes nothing, the measured spread shows timing variability under identical lowering.
+
+## Results
+
+The summary shows median **total** time and Auto total write amplification. Expand the tables for command counts, selected paths, timing components, and variability. `—` indicates an unavailable value. The capture Full rows can need over 4 GiB of additional device memory.
+
+<!-- measurements:start -->
+
+| GPU | Layout | Auto route | Auto (ms) | DAG (ms) | Full (ms) | Auto WA |
+| --- | --- | --- | --- | --- | --- | --- |
+| RTX 5060 Ti | Equal swap | dag | 1.362 | 1.346 | 1.626 | 1.000000 |
+| RTX 5060 Ti | Fibonacci swap | reuse | 1.111 | 49.007 | 3.355 | 1.634295 |
+| RTX 5060 Ti | Coprime rotation | snapshot | 0.376 | 2.037 | 0.744 | 1.500000 |
+| RTX 5060 Ti | Random 1024 | reuse | 53.879 | 6,077.818 | 50.612 | 1.461504 |
+| RTX 5060 Ti | Capture-254 | waves | 33.396 | 7,302.630 | 46.014 | 1.000000 |
+| RTX 5060 Ti | Capture-261 | waves | 24.122 | 4,502.614 | 45.197 | 1.000000 |
+| RTX 5060 Ti | Capture-109 | waves | 22.291 | 2,559.272 | 45.081 | 1.000000 |
+| Arc A770 | Equal swap | dag | 4.094 | 4.087 | 3.868 | 1.000000 |
+| Arc A770 | Fibonacci swap | reuse | 1.744 | 54.447 | 2.096 | 1.634295 |
+| Arc A770 | Coprime rotation | snapshot | 0.872 | 5.056 | 1.174 | 1.500000 |
+| Arc A770 | Random 1024 | reuse | 98.318 | 1,192.576 | 77.597 | 1.461504 |
+| Arc A770 | Capture-254 | waves | 77.620 | 7,819.839 | 56.339 | 1.000000 |
+| Arc A770 | Capture-261 | waves | 59.739 | 5,325.601 | 55.455 | 1.000000 |
+| Arc A770 | Capture-109 | waves | 43.716 | 2,936.522 | 57.738 | 1.000000 |
+
+### Recorded toolchain
+
+| Field | Value |
+| --- | --- |
+| System | Linux-7.0.0-56-generic-x86_64-with-glibc2.43 |
+| C++ | g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 |
+| Shader compiler | shaderc 2026.1-1 |
+| Capture archive SHA-256 | 8394a23055681db92a79f0b3fbaea5ff8689ed468b39e16f26484ceadfb50736 |
+
+### Main comparison
+
+<details>
+<summary>RTX 5060 Ti timings (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Route | Trials | Plan med. | Schedule med. | Record med. | GPU first | GPU med. | GPU min–max | Total first | Total med. | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.351 | 3.780 | 2.638 | 5.865 | 5.840 | 5.823–5.854 | 52.205 | 12.747 | 12.724–13.185 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.607 | 0.202 | 1.303 | 11.752 | 11.753 | 11.745–11.774 | 122.638 | 13.907 | 13.123–14.167 |
+| Aligned 1024 | Full / 96,165,888 B | full | 3 | 0.000 | 0.000 | 0.476 | 2.262 | 2.265 | 2.265–2.279 | 2.792 | 2.798 | 2.789–2.810 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.087 | 0.684 | 0.839 | 0.970 | 0.964 | 0.961–0.978 | 41.332 | 2.655 | 2.616–2.662 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.086 | 0.041 | 0.428 | 2.398 | 2.414 | 2.404–2.420 | 112.268 | 3.028 | 3.005–3.094 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | full | 3 | 0.000 | 0.000 | 0.291 | 0.485 | 0.488 | 0.487–0.489 | 0.837 | 0.823 | 0.815–0.855 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.084 | 0.671 | 0.842 | 0.901 | 0.908 | 0.900–0.911 | 20.256 | 2.560 | 2.558–2.596 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.087 | 0.040 | 0.443 | 2.275 | 2.284 | 2.283–2.285 | 104.895 | 2.913 | 2.887–2.931 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | full | 3 | 0.000 | 0.000 | 0.298 | 0.475 | 0.475 | 0.473–0.476 | 0.820 | 0.816 | 0.803–0.820 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.092 | 0.696 | 0.827 | 0.927 | 0.930 | 0.926–0.947 | 20.134 | 2.608 | 2.600–2.633 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.088 | 0.044 | 0.430 | 2.358 | 2.366 | 2.354–2.371 | 104.690 | 2.985 | 2.958–3.022 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | full | 3 | 0.000 | 0.000 | 0.296 | 0.477 | 0.477 | 0.476–0.478 | 0.823 | 0.817 | 0.817–0.845 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | 3 | 0.178 | 0.374 | 0.788 | 20.831 | 20.872 | 20.858–20.894 | 53.619 | 22.291 | 22.284–22.504 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.173 | 0.288 | 0.741 | 2,557.136 | 2,557.831 | 2,557.657–2,557.936 | 2,668.583 | 2,559.272 | 2,559.128–2,559.977 |
+| Capture-109 | Full / 4,684,786,160 B | full | 3 | 0.000 | 0.000 | 0.325 | 44.712 | 44.672 | 44.594–44.775 | 45.449 | 45.081 | 45.048–45.523 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | waves | 3 | 0.734 | 0.875 | 1.196 | 31.028 | 30.416 | 30.406–30.426 | 34.335 | 33.396 | 33.351–33.412 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.325 | 0.446 | 2.131 | 7,301.041 | 7,299.178 | 7,298.690–7,300.192 | 7,414.709 | 7,302.630 | 7,302.420–7,303.231 |
+| Capture-254 | Full / 4,700,110,720 B | full | 3 | 0.000 | 0.000 | 0.366 | 45.495 | 45.504 | 45.421–45.565 | 46.144 | 46.014 | 45.966–46.345 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | waves | 3 | 0.770 | 0.611 | 0.973 | 22.054 | 21.738 | 21.715–21.750 | 63.051 | 24.122 | 23.947–24.230 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.349 | 0.453 | 2.067 | 4,500.246 | 4,499.436 | 4,498.061–4,499.739 | 4,606.608 | 4,502.614 | 4,501.378–4,503.105 |
+| Capture-261 | Full / 4,710,796,288 B | full | 3 | 0.000 | 0.000 | 0.371 | 44.456 | 44.447 | 44.431–44.498 | 44.958 | 45.197 | 44.982–45.201 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.005 | 0.015 | 0.236 | 0.079 | 0.079 | 0.079–0.081 | 0.372 | 0.376 | 0.367–0.386 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | dag | 3 | 0.003 | 0.001 | 0.348 | 1.631 | 1.639 | 1.634–1.641 | 102.675 | 2.037 | 2.030–2.042 |
+| Coprime rotation | Full / 16,777,212 B | full | 3 | 0.000 | 0.000 | 0.226 | 0.492 | 0.484 | 0.484–0.486 | 0.748 | 0.744 | 0.744–0.767 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.236 | 0.038 | 0.038 | 0.037–0.038 | 28.203 | 0.309 | 0.307–0.318 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.004 | 0.009 | 0.232 | 0.080 | 0.080 | 0.079–0.080 | 16.864 | 0.368 | 0.367–0.368 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.006 | 0.016 | 0.247 | 0.100 | 0.098 | 0.098–0.099 | 29.388 | 0.405 | 0.405–0.439 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | waves | 3 | 0.004 | 0.003 | 0.225 | 0.063 | 0.062 | 0.061–0.064 | 0.337 | 0.330 | 0.325–0.358 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | dag | 3 | 0.004 | 0.001 | 0.360 | 0.490 | 0.497 | 0.497–0.497 | 110.434 | 0.905 | 0.904–0.914 |
+| Disjoint copy | Full / 33,554,432 B | full | 3 | 0.000 | 0.000 | 0.229 | 0.243 | 0.243 | 0.243–0.245 | 0.510 | 0.512 | 0.508–0.515 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | waves | 3 | 0.006 | 0.003 | 0.216 | 0.063 | 0.063 | 0.061–0.064 | 0.360 | 0.324 | 0.232–0.331 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.397 | 0.879 | 0.888 | 0.884–0.908 | 17.364 | 1.362 | 1.349–1.387 |
+| Equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.393 | 0.907 | 0.891 | 0.890–0.898 | 1.366 | 1.346 | 1.345–1.353 |
+| Equal swap | Full / 134,217,728 B | full | 3 | 0.000 | 0.000 | 0.232 | 1.385 | 1.353 | 1.329–1.356 | 1.657 | 1.626 | 1.599–1.627 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.238 | 0.668 | 0.670 | 0.668–0.671 | 28.658 | 0.946 | 0.946–0.950 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.011 | 0.310 | 0.668 | 0.667 | 0.664–0.668 | 1.046 | 1.036 | 1.036–1.042 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.014 | 0.318 | 0.671 | 0.670 | 0.668–0.670 | 18.482 | 1.048 | 1.045–1.059 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.011 | 0.030 | 0.327 | 0.692 | 0.696 | 0.694–0.696 | 1.096 | 1.111 | 1.106–1.137 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.011 | 0.004 | 0.457 | 48.311 | 48.344 | 48.328–48.401 | 149.520 | 49.007 | 48.927–49.265 |
+| Fibonacci swap | Full / 96,631,268 B | full | 3 | 0.000 | 0.000 | 0.295 | 3.011 | 3.012 | 3.011–3.012 | 3.225 | 3.355 | 3.348–3.355 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.324 | 27.700 | 27.692 | 27.686–27.724 | 55.911 | 28.083 | 28.081–28.517 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.011 | 0.020 | 0.296 | 0.576 | 0.573 | 0.571–0.575 | 17.498 | 0.942 | 0.858–0.952 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.011 | 0.029 | 0.357 | 0.698 | 0.697 | 0.696–0.698 | 1.106 | 1.139 | 1.114–1.148 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.145 | 7.493 | 4.872 | 19.673 | 19.663 | 19.658–19.673 | 55.831 | 32.849 | 32.304–32.854 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.142 | 0.224 | 0.658 | 108.924 | 109.001 | 108.919–109.026 | 110.081 | 110.145 | 110.086–110.187 |
+| Gaps 64 | Full / 148,443,804 B | full | 3 | 0.000 | 0.000 | 0.348 | 4.405 | 4.404 | 4.401–4.404 | 4.763 | 4.800 | 4.770–4.835 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | dag | 3 | 0.143 | 6.013 | 0.664 | 108.882 | 108.960 | 108.930–108.975 | 217.551 | 116.070 | 115.864–116.193 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.272 | 0.319 | 0.323 | 0.323–0.325 | 29.862 | 0.652 | 0.645–0.655 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.001 | 0.458 | 3.388 | 3.399 | 3.398–3.402 | 113.872 | 3.921 | 3.898–3.931 |
+| Left shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.283 | 0.672 | 0.669 | 0.663–0.671 | 1.006 | 0.992 | 0.983–1.017 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.228 | 0.343 | 0.346 | 0.346–0.349 | 38.723 | 0.623 | 0.620–0.633 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.416 | 2.984 | 2.987 | 2.977–2.992 | 104.763 | 3.459 | 3.443–3.476 |
+| Left shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.230 | 0.662 | 0.668 | 0.664–0.699 | 0.933 | 0.937 | 0.933–0.968 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.228 | 0.322 | 0.325 | 0.323–0.327 | 38.762 | 0.608 | 0.600–0.612 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.401 | 3.002 | 3.002 | 3.000–3.008 | 104.645 | 3.461 | 3.448–3.496 |
+| Left shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.225 | 0.661 | 0.664 | 0.661–0.668 | 0.945 | 0.926 | 0.921–0.931 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.008 | 0.028 | 0.320 | 0.726 | 0.722 | 0.720–0.740 | 9.924 | 1.120 | 1.112–1.176 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.395 | 26.645 | 26.628 | 26.626–26.653 | 128.568 | 27.124 | 27.073–27.476 |
+| Near-equal swap | Full / 134,217,732 B | full | 3 | 0.000 | 0.000 | 0.248 | 4.187 | 4.186 | 4.182–4.188 | 4.490 | 4.470 | 4.456–4.497 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.240 | 0.708 | 0.712 | 0.711–0.712 | 36.890 | 0.993 | 0.987–0.999 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.963 | 12.050 | 8.507 | 32.022 | 31.764 | 31.763–31.766 | 88.754 | 53.879 | 53.160–55.970 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.982 | 1.848 | 4.351 | 6,043.779 | 6,072.266 | 6,060.321–6,079.366 | 6,150.983 | 6,077.818 | 6,067.908–6,086.937 |
+| Random 1024 | Full / 2,220,906,456 B | full | 3 | 0.000 | 0.000 | 0.587 | 49.899 | 49.896 | 49.879–49.903 | 50.690 | 50.612 | 50.584–50.833 |
+| Random 16 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.021 | 0.082 | 0.324 | 0.233 | 0.234 | 0.234–0.238 | 0.713 | 0.718 | 0.696–0.721 |
+| Random 16 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.020 | 0.018 | 0.472 | 17.633 | 17.622 | 17.614–17.623 | 119.970 | 18.197 | 18.148–18.206 |
+| Random 16 | Full / 36,833,928 B | full | 3 | 0.000 | 0.000 | 0.293 | 0.853 | 0.849 | 0.848–0.850 | 1.208 | 1.186 | 1.184–1.203 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.025 | 0.065 | 0.356 | 0.388 | 0.382 | 0.381–0.386 | 18.031 | 0.878 | 0.878–0.890 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.024 | 0.083 | 0.320 | 0.233 | 0.233 | 0.232–0.239 | 0.728 | 0.808 | 0.717–0.877 |
+| Random 256 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.216 | 2.071 | 2.019 | 7.222 | 7.186 | 7.171–7.188 | 22.210 | 11.570 | 11.558–12.748 |
+| Random 256 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.216 | 0.484 | 0.933 | 415.814 | 415.907 | 414.755–416.030 | 527.196 | 417.668 | 416.381–418.266 |
+| Random 256 | Full / 545,462,628 B | full | 3 | 0.000 | 0.000 | 0.370 | 16.514 | 16.508 | 16.505–16.511 | 16.995 | 16.935 | 16.924–16.937 |
+| Random 64 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.063 | 0.367 | 0.609 | 1.341 | 1.342 | 1.339–1.342 | 11.201 | 2.435 | 2.434–2.539 |
+| Random 64 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.059 | 0.080 | 0.589 | 74.419 | 74.342 | 74.311–74.434 | 184.613 | 75.171 | 75.164–75.323 |
+| Random 64 | Full / 126,967,976 B | full | 3 | 0.000 | 0.000 | 0.315 | 2.822 | 2.818 | 2.817–2.821 | 3.228 | 3.188 | 3.175–3.190 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.038 | 0.147 | 0.347 | 0.251 | 0.244 | 0.242–0.250 | 17.946 | 0.828 | 0.817–0.846 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.037 | 0.048 | 0.397 | 1.914 | 1.917 | 1.913–1.921 | 104.065 | 2.457 | 2.407–2.470 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | full | 3 | 0.000 | 0.000 | 0.252 | 0.183 | 0.183 | 0.181–0.186 | 0.495 | 0.483 | 0.479–0.484 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.037 | 0.118 | 0.300 | 0.169 | 0.167 | 0.166–0.173 | 17.444 | 0.669 | 0.664–0.705 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.038 | 0.047 | 0.374 | 1.853 | 1.864 | 1.863–1.869 | 103.804 | 2.365 | 2.364–2.404 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | full | 3 | 0.000 | 0.000 | 0.239 | 0.110 | 0.112 | 0.111–0.112 | 0.423 | 0.400 | 0.400–0.410 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.036 | 0.144 | 0.342 | 0.249 | 0.247 | 0.245–0.247 | 17.861 | 0.821 | 0.808–0.852 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.033 | 0.050 | 0.378 | 1.850 | 1.861 | 1.853–1.863 | 103.614 | 2.390 | 2.361–2.391 |
+| Random 64 seed 512 | Full / 5,617,308 B | full | 3 | 0.000 | 0.000 | 0.245 | 0.182 | 0.178 | 0.177–0.179 | 0.504 | 0.474 | 0.457–0.479 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.267 | 0.309 | 0.307 | 0.306–0.308 | 38.688 | 0.633 | 0.630–0.649 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.423 | 3.750 | 3.753 | 3.748–3.762 | 105.519 | 4.242 | 4.239–4.263 |
+| Right shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.268 | 0.673 | 0.669 | 0.667–0.673 | 1.106 | 0.984 | 0.981–0.984 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.237 | 0.250 | 0.249 | 0.249–0.251 | 29.633 | 0.534 | 0.532–0.571 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.399 | 3.571 | 3.560 | 3.560–3.586 | 113.058 | 4.021 | 4.012–4.046 |
+| Right shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.235 | 0.669 | 0.666 | 0.663–0.691 | 0.940 | 0.938 | 0.936–0.986 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.226 | 0.319 | 0.323 | 0.322–0.328 | 29.638 | 0.599 | 0.596–0.601 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.384 | 3.591 | 3.593 | 3.585–3.601 | 114.682 | 4.033 | 4.033–4.039 |
+| Right shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.230 | 0.665 | 0.666 | 0.666–0.668 | 0.977 | 0.940 | 0.934–0.944 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.003 | 0.223 | 0.323 | 0.324 | 0.323–0.324 | 0.597 | 0.595 | 0.593–0.598 |
+| Single cycle | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.005 | 0.011 | 0.221 | 0.053 | 0.053 | 0.052–0.053 | 29.290 | 0.331 | 0.325–0.335 |
+| Single cycle | dag / 1,048,576 B / 2.000 | dag | 3 | 0.004 | 0.002 | 0.346 | 0.670 | 0.677 | 0.675–0.677 | 110.184 | 1.069 | 1.069–1.073 |
+| Single cycle | Full / 16,777,216 B | full | 3 | 0.000 | 0.000 | 0.223 | 0.301 | 0.302 | 0.299–0.304 | 0.776 | 0.562 | 0.557–0.567 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.229 | 0.036 | 0.038 | 0.038–0.038 | 27.488 | 0.306 | 0.305–0.311 |
+| Skew swap | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.013 | 0.234 | 0.264 | 0.263 | 0.263–0.264 | 29.437 | 0.558 | 0.553–0.559 |
+| Skew swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.393 | 4.677 | 4.688 | 4.677–4.696 | 114.667 | 5.133 | 5.125–5.152 |
+| Skew swap | Full / 67,108,868 B | full | 3 | 0.000 | 0.000 | 0.241 | 2.143 | 2.146 | 2.145–2.148 | 2.453 | 2.423 | 2.412–2.446 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.235 | 0.251 | 0.247 | 0.247–0.253 | 27.701 | 0.522 | 0.518–0.529 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.029 | 0.296 | 0.735 | 0.737 | 0.735–0.738 | 1.139 | 1.127 | 1.112–1.154 |
+| Three blocks | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.444 | 23.835 | 23.887 | 23.874–23.895 | 133.622 | 24.419 | 24.408–24.457 |
+| Three blocks | Full / 123,033,016 B | full | 3 | 0.000 | 0.000 | 0.292 | 2.025 | 2.025 | 2.024–2.027 | 2.360 | 2.365 | 2.345–2.371 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.021 | 0.293 | 0.735 | 0.738 | 0.735–0.739 | 1.116 | 1.105 | 1.102–1.117 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.008 | 0.030 | 0.327 | 0.883 | 0.888 | 0.887–0.892 | 39.153 | 1.300 | 1.299–1.325 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti host timing ranges (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Plan first | Plan min–max | Schedule first | Schedule min–max | Record first | Record min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | 0.359 | 0.348–0.360 | 3.891 | 3.755–4.272 | 41.955 | 2.630–2.662 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | 1.010 | 0.364–0.813 | 0.208 | 0.198–0.205 | 109.576 | 0.751–1.319 |
+| Aligned 1024 | Full / 96,165,888 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.483 | 0.471–0.495 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 0.104 | 0.074–0.114 | 0.738 | 0.680–0.688 | 39.425 | 0.825–0.850 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | 0.239 | 0.082–0.090 | 0.033 | 0.038–0.041 | 109.512 | 0.427–0.480 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.306 | 0.280–0.320 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | 0.231 | 0.077–0.085 | 1.004 | 0.662–0.675 | 18.049 | 0.841–0.878 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | 0.151 | 0.083–0.095 | 0.036 | 0.039–0.040 | 102.358 | 0.428–0.458 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.302 | 0.284–0.301 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 0.217 | 0.080–0.100 | 1.092 | 0.690–0.722 | 17.826 | 0.819–0.831 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | 0.124 | 0.083–0.102 | 0.041 | 0.044–0.045 | 102.095 | 0.422–0.460 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.299 | 0.288–0.322 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0.230 | 0.175–0.419 | 0.377 | 0.373–0.379 | 32.098 | 0.786–0.792 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | 0.784 | 0.170–0.176 | 0.279 | 0.280–0.288 | 109.796 | 0.736–1.330 |
+| Capture-109 | Full / 4,684,786,160 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.327 | 0.325–0.341 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | 0.521 | 0.320–0.762 | 0.885 | 0.873–0.876 | 1.745 | 1.196–1.213 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | 1.502 | 0.323–0.750 | 0.430 | 0.444–0.449 | 111.145 | 2.101–2.161 |
+| Capture-254 | Full / 4,700,110,720 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.371 | 0.360–0.415 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | 1.601 | 0.334–0.830 | 0.596 | 0.610–0.613 | 38.701 | 0.954–0.974 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | 1.177 | 0.332–0.510 | 0.442 | 0.439–0.465 | 104.172 | 2.065–2.166 |
+| Capture-261 | Full / 4,710,796,288 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.374 | 0.357–0.375 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 0.007 | 0.004–0.008 | 0.017 | 0.014–0.017 | 0.233 | 0.231–0.251 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | 0.007 | 0.003–0.005 | 0.002 | 0.001–0.002 | 100.968 | 0.348–0.353 |
+| Coprime rotation | Full / 16,777,212 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.221 | 0.223–0.241 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 28.107 | 0.233–0.236 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | 0.007 | 0.003–0.006 | 0.009 | 0.008–0.010 | 16.695 | 0.229–0.237 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | 0.007 | 0.004–0.006 | 0.016 | 0.016–0.017 | 29.205 | 0.244–0.276 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | 0.007 | 0.004–0.005 | 0.004 | 0.002–0.003 | 0.227 | 0.222–0.250 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | 0.014 | 0.004–0.005 | 0.001 | 0.001–0.001 | 109.838 | 0.355–0.368 |
+| Disjoint copy | Full / 33,554,432 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.231 | 0.226–0.230 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | 0.006 | 0.005–0.006 | 0.003 | 0.002–0.003 | 0.245 | 0.125–0.223 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.001 | 0.001–0.001 | 16.403 | 0.393–0.440 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.001 | 0.001–0.001 | 0.407 | 0.393–0.394 |
+| Equal swap | Full / 134,217,728 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.232 | 0.229–0.235 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 27.917 | 0.236–0.239 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 0.006 | 0.006–0.008 | 0.012 | 0.011–0.012 | 0.319 | 0.309–0.313 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 0.007 | 0.006–0.012 | 0.013 | 0.013–0.014 | 17.709 | 0.311–0.320 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | 0.011 | 0.011–0.011 | 0.029 | 0.029–0.030 | 0.319 | 0.325–0.350 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | 0.011 | 0.011–0.012 | 0.004 | 0.004–0.004 | 101.035 | 0.454–0.457 |
+| Fibonacci swap | Full / 96,631,268 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.165 | 0.292–0.295 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 28.125 | 0.299–0.334 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | 0.009 | 0.011–0.011 | 0.017 | 0.020–0.020 | 16.816 | 0.208–0.299 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | 0.011 | 0.010–0.011 | 0.027 | 0.028–0.029 | 0.317 | 0.329–0.363 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 0.761 | 0.144–0.148 | 9.042 | 7.490–8.037 | 26.221 | 4.862–4.906 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | 0.142 | 0.142–0.143 | 0.224 | 0.224–0.231 | 0.683 | 0.657–0.674 |
+| Gaps 64 | Full / 148,443,804 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.308 | 0.319–0.372 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | 0.354 | 0.140–0.144 | 5.969 | 5.999–6.230 | 101.709 | 0.653–0.666 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.008 | 0.007–0.008 | 0.004 | 0.004–0.004 | 29.464 | 0.264–0.274 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.013 | 0.007–0.008 | 0.001 | 0.001–0.002 | 110.370 | 0.431–0.468 |
+| Left shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.289 | 0.269–0.305 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.004 | 0.004–0.005 | 38.285 | 0.224–0.230 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.002 | 0.002–0.002 | 101.676 | 0.413–0.425 |
+| Left shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.231 | 0.228–0.233 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.005 | 38.343 | 0.228–0.239 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.005–0.008 | 0.002 | 0.002–0.002 | 101.548 | 0.397–0.434 |
+| Left shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.242 | 0.223–0.231 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.008–0.009 | 0.022 | 0.024–0.029 | 9.093 | 0.306–0.357 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.002–0.002 | 101.826 | 0.387–0.402 |
+| Near-equal swap | Full / 134,217,732 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.262 | 0.230–0.269 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 36.099 | 0.234–0.249 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 3.986 | 0.957–0.971 | 19.538 | 11.790–14.203 | 32.764 | 8.454–8.540 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | 1.986 | 0.972–1.351 | 1.820 | 1.848–1.872 | 102.760 | 2.201–4.364 |
+| Random 1024 | Full / 2,220,906,456 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.623 | 0.557–0.588 |
+| Random 16 | auto / 1,048,576 B / 2.000 | 0.024 | 0.021–0.029 | 0.077 | 0.079–0.090 | 0.333 | 0.315–0.326 |
+| Random 16 | dag / 1,048,576 B / 2.000 | 0.021 | 0.018–0.023 | 0.018 | 0.017–0.019 | 102.219 | 0.437–0.484 |
+| Random 16 | Full / 36,833,928 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.305 | 0.287–0.304 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | 0.029 | 0.023–0.042 | 0.058 | 0.064–0.066 | 17.468 | 0.354–0.358 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | 0.029 | 0.021–0.033 | 0.079 | 0.079–0.085 | 0.338 | 0.319–0.420 |
+| Random 256 | auto / 1,048,576 B / 2.000 | 0.215 | 0.214–0.515 | 2.195 | 2.071–2.930 | 12.470 | 2.002–2.024 |
+| Random 256 | dag / 1,048,576 B / 2.000 | 0.880 | 0.214–0.223 | 0.489 | 0.476–0.489 | 109.593 | 0.821–0.956 |
+| Random 256 | Full / 545,462,628 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.419 | 0.363–0.374 |
+| Random 64 | auto / 1,048,576 B / 2.000 | 0.060 | 0.060–0.118 | 0.368 | 0.360–0.427 | 9.353 | 0.602–0.612 |
+| Random 64 | dag / 1,048,576 B / 2.000 | 0.202 | 0.059–0.060 | 0.078 | 0.080–0.081 | 109.756 | 0.555–0.610 |
+| Random 64 | Full / 126,967,976 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.346 | 0.308–0.321 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | 0.157 | 0.036–0.038 | 0.165 | 0.135–0.149 | 17.287 | 0.340–0.362 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | 0.048 | 0.033–0.049 | 0.044 | 0.046–0.049 | 101.975 | 0.367–0.402 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.268 | 0.248–0.254 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | 0.163 | 0.035–0.041 | 0.120 | 0.117–0.132 | 16.902 | 0.290–0.307 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | 0.049 | 0.032–0.051 | 0.044 | 0.046–0.050 | 101.773 | 0.370–0.385 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.261 | 0.239–0.248 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 0.157 | 0.033–0.037 | 0.160 | 0.132–0.149 | 17.222 | 0.341–0.364 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 0.055 | 0.032–0.049 | 0.048 | 0.050–0.053 | 101.590 | 0.364–0.400 |
+| Random 64 seed 512 | Full / 5,617,308 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.270 | 0.229–0.251 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.018 | 0.007–0.008 | 0.004 | 0.004–0.004 | 38.271 | 0.266–0.278 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.006 | 0.007–0.008 | 0.002 | 0.002–0.007 | 101.683 | 0.421–0.438 |
+| Right shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.314 | 0.268–0.270 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0.008 | 0.007–0.012 | 0.013 | 0.004–0.004 | 29.291 | 0.233–0.265 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0.009 | 0.007–0.009 | 0.002 | 0.002–0.002 | 109.386 | 0.396–0.405 |
+| Right shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.234 | 0.232–0.257 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.003–0.004 | 29.236 | 0.221–0.227 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | 0.016 | 0.007–0.008 | 0.002 | 0.002–0.002 | 110.979 | 0.382–0.389 |
+| Right shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.273 | 0.227–0.232 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | 0.008 | 0.007–0.008 | 0.004 | 0.003–0.004 | 0.226 | 0.219–0.225 |
+| Single cycle | auto / 1,048,576 B / 2.000 | 0.008 | 0.004–0.005 | 0.011 | 0.011–0.011 | 29.149 | 0.219–0.225 |
+| Single cycle | dag / 1,048,576 B / 2.000 | 0.015 | 0.004–0.005 | 0.002 | 0.002–0.002 | 109.422 | 0.343–0.348 |
+| Single cycle | Full / 16,777,216 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.439 | 0.223–0.225 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 27.390 | 0.228–0.230 |
+| Skew swap | auto / 1,048,576 B / 2.000 | 0.008 | 0.007–0.008 | 0.022 | 0.012–0.013 | 29.070 | 0.233–0.238 |
+| Skew swap | dag / 1,048,576 B / 2.000 | 0.007 | 0.008–0.008 | 0.002 | 0.002–0.002 | 109.884 | 0.384–0.399 |
+| Skew swap | Full / 67,108,868 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.256 | 0.228–0.263 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 27.371 | 0.234–0.237 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 0.009 | 0.009–0.013 | 0.029 | 0.029–0.030 | 0.318 | 0.291–0.328 |
+| Three blocks | dag / 1,048,576 B / 2.000 | 0.009 | 0.008–0.008 | 0.002 | 0.002–0.002 | 109.676 | 0.444–0.454 |
+| Three blocks | Full / 123,033,016 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.291 | 0.277–0.295 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | 0.008 | 0.008–0.010 | 0.020 | 0.020–0.021 | 0.306 | 0.287–0.301 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | 0.009 | 0.008–0.009 | 0.041 | 0.030–0.031 | 38.137 | 0.322–0.352 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti traffic and scratch</summary>
+
+| Layout | Profile / grant / WA limit | Route | Reason / fallback | Moved B | Managed B | Scratch writes B | Peak scratch B | Managed WA | Total WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | reuse | reuse | 96,165,888 | 126,603,264 | 31,469,568 | 1,028,096 | 1.316509 | 1.643752 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | dag | dag | 96,165,888 | 96,165,888 | 1,048,576 | 1,048,576 | 1.000000 | 1.010904 |
+| Aligned 1024 | Full / 96,165,888 B | full | — | 96,165,888 | 96,165,888 | 96,165,888 | 96,165,888 | 1.000000 | 2.000000 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | dag | 22,925,312 | 22,925,312 | 991,232 | 991,232 | 1.000000 | 1.043237 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | full | — | 22,925,312 | 22,925,312 | 22,925,312 | 22,925,312 | 1.000000 | 2.000000 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,282,240 | 29,573,120 | 8,331,264 | 1,040,384 | 1.327206 | 1.701103 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | dag | 22,282,240 | 22,282,240 | 1,019,904 | 1,019,904 | 1.000000 | 1.045772 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | full | — | 22,282,240 | 22,282,240 | 22,282,240 | 22,282,240 | 1.000000 | 2.000000 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,892,544 | 28,733,440 | 6,909,952 | 1,040,384 | 1.255144 | 1.556987 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | dag | dag | 22,892,544 | 22,892,544 | 1,040,384 | 1,040,384 | 1.000000 | 1.045446 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | full | — | 22,892,544 | 22,892,544 | 22,892,544 | 22,892,544 | 1.000000 | 2.000000 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 4,072,341,504 | 4,072,341,504 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | dag | dag | 4,072,341,504 | 4,072,341,504 | 996,608 | 996,608 | 1.000000 | 1.000245 |
+| Capture-109 | Full / 4,684,786,160 B | full | — | 4,072,341,504 | 4,072,341,504 | 4,684,786,160 | 4,684,786,160 | 1.000000 | 2.150391 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | waves | bounded_open_paths | 4,023,140,352 | 4,023,140,352 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | dag | dag | 4,023,140,352 | 4,023,140,352 | 670,216 | 670,216 | 1.000000 | 1.000167 |
+| Capture-254 | Full / 4,700,110,720 B | full | — | 4,023,140,352 | 4,023,140,352 | 4,700,110,720 | 4,700,110,720 | 1.000000 | 2.168269 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 4,027,624,448 | 4,027,624,448 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | dag | dag | 4,027,624,448 | 4,027,624,448 | 920,224 | 920,224 | 1.000000 | 1.000228 |
+| Capture-261 | Full / 4,710,796,288 B | full | — | 4,027,624,448 | 4,027,624,448 | 4,710,796,288 | 4,710,796,288 | 1.000000 | 2.169622 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | dag | dag | 16,777,212 | 16,777,212 | 1,048,576 | 1,048,576 | 1.000000 | 1.062500 |
+| Coprime rotation | Full / 16,777,212 B | full | — | 16,777,212 | 16,777,212 | 16,777,212 | 16,777,212 | 1.000000 | 2.000000 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | rotate | — | 16,777,212 | 16,777,212 | 8,196 | 8,196 | 1.000000 | 1.000489 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | reuse | reuse | 16,777,212 | 18,874,364 | 9,433,344 | 1,044,740 | 1.125000 | 1.687271 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | waves | bounded_open_paths | 16,777,216 | 16,777,216 | 0 | 0 | 1.000000 | 1.000000 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | dag | dag | 16,777,216 | 16,777,216 | 0 | 0 | 1.000000 | 1.000000 |
+| Disjoint copy | Full / 33,554,432 B | full | — | 16,777,216 | 16,777,216 | 33,554,432 | 33,554,432 | 1.000000 | 3.000000 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | waves | bounded_open_paths | 16,777,216 | 16,777,216 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | dag / 1,048,576 B / 2.000 | dag | dag | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | Full / 134,217,728 B | full | — | 134,217,728 | 134,217,728 | 134,217,728 | 134,217,728 | 1.000000 | 2.000000 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | — | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,728 | 134,217,728 | 67,108,864 | 1,048,576 | 1.000000 | 1.500000 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,728 | 134,217,728 | 67,108,864 | 1,015,808 | 1.000000 | 1.500000 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | reuse | reuse | 96,631,268 | 126,884,808 | 31,039,212 | 1,024,988 | 1.313082 | 1.634295 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | dag | dag | 96,631,268 | 96,631,268 | 1,039,048 | 1,039,048 | 1.000000 | 1.010753 |
+| Fibonacci swap | Full / 96,631,268 B | full | — | 96,631,268 | 96,631,268 | 96,631,268 | 96,631,268 | 1.000000 | 2.000000 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | rotate | — | 96,631,268 | 96,631,268 | 47,208 | 47,208 | 1.000000 | 1.000489 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 96,631,268 | 96,631,268 | 785,672 | 785,672 | 1.000000 | 1.008131 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | reuse | reuse | 96,631,268 | 126,884,808 | 31,039,212 | 1,024,988 | 1.313082 | 1.634295 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | dag | dag | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Gaps 64 | Full / 148,443,804 B | full | — | 146,407,780 | 146,407,780 | 148,443,804 | 148,443,804 | 1.000000 | 2.013907 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | dag | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Left shift 1048576 B | Full / 68,157,440 B | full | — | 67,108,864 | 67,108,864 | 68,157,440 | 68,157,440 | 1.000000 | 2.015625 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Left shift 256 B | Full / 67,109,120 B | full | — | 67,108,864 | 67,108,864 | 67,109,120 | 67,109,120 | 1.000000 | 2.000004 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,044,480 | 1,044,480 | 1.000000 | 1.015564 |
+| Left shift 4096 B | Full / 67,112,960 B | full | — | 67,108,864 | 67,108,864 | 67,112,960 | 67,112,960 | 1.000000 | 2.000061 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,732 | 134,217,732 | 67,108,868 | 1,048,576 | 1.000000 | 1.500000 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | dag | dag | 134,217,732 | 134,217,732 | 1,040,448 | 1,040,448 | 1.000000 | 1.007752 |
+| Near-equal swap | Full / 134,217,732 B | full | — | 134,217,732 | 134,217,732 | 134,217,732 | 134,217,732 | 1.000000 | 2.000000 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | rotate | — | 134,217,732 | 134,217,732 | 65,572 | 65,572 | 1.000000 | 1.000489 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | reuse | 2,220,906,456 | 2,732,926,944 | 512,937,128 | 917,504 | 1.230546 | 1.461504 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | dag | dag | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Random 1024 | Full / 2,220,906,456 B | full | — | 2,220,906,456 | 2,220,906,456 | 2,220,906,456 | 2,220,906,456 | 1.000000 | 2.000000 |
+| Random 16 | auto / 1,048,576 B / 2.000 | reuse | reuse | 36,833,928 | 43,992,712 | 8,095,232 | 1,039,584 | 1.194353 | 1.414129 |
+| Random 16 | dag / 1,048,576 B / 2.000 | dag | dag | 36,833,928 | 36,833,928 | 1,023,172 | 1,023,172 | 1.000000 | 1.027778 |
+| Random 16 | Full / 36,833,928 B | full | — | 36,833,928 | 36,833,928 | 36,833,928 | 36,833,928 | 1.000000 | 2.000000 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 36,833,928 | 36,833,928 | 1,045,228 | 1,045,228 | 1.000000 | 1.028377 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | reuse | reuse | 36,833,928 | 43,992,712 | 8,095,232 | 1,039,584 | 1.194353 | 1.414129 |
+| Random 256 | auto / 1,048,576 B / 2.000 | reuse | reuse | 545,462,628 | 665,069,244 | 120,524,072 | 917,504 | 1.219276 | 1.440233 |
+| Random 256 | dag / 1,048,576 B / 2.000 | dag | dag | 545,462,628 | 545,462,628 | 1,046,968 | 1,046,968 | 1.000000 | 1.001919 |
+| Random 256 | Full / 545,462,628 B | full | — | 545,462,628 | 545,462,628 | 545,462,628 | 545,462,628 | 1.000000 | 2.000000 |
+| Random 64 | auto / 1,048,576 B / 2.000 | reuse | reuse | 126,967,976 | 156,551,756 | 31,956,668 | 1,017,580 | 1.233002 | 1.484693 |
+| Random 64 | dag / 1,048,576 B / 2.000 | dag | dag | 126,967,976 | 126,967,976 | 1,040,760 | 1,040,760 | 1.000000 | 1.008197 |
+| Random 64 | Full / 126,967,976 B | full | — | 126,967,976 | 126,967,976 | 126,967,976 | 126,967,976 | 1.000000 | 2.000000 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | reuse | 5,814,388 | 7,380,588 | 2,610,116 | 1,043,916 | 1.269366 | 1.718273 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | dag | 5,814,388 | 5,814,388 | 969,100 | 969,100 | 1.000000 | 1.166673 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | full | — | 5,814,388 | 5,814,388 | 5,814,388 | 5,814,388 | 1.000000 | 2.000000 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 5,650,576 | 5,650,576 | 1,041,632 | 1,041,632 | 1.000000 | 1.184341 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | dag | 5,650,576 | 5,650,576 | 941,776 | 941,776 | 1.000000 | 1.166669 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | full | — | 5,650,576 | 5,650,576 | 5,650,576 | 5,650,576 | 1.000000 | 2.000000 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | reuse | reuse | 5,617,308 | 6,940,524 | 2,369,444 | 1,046,228 | 1.235561 | 1.657372 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | dag | dag | 5,617,308 | 5,617,308 | 936,224 | 936,224 | 1.000000 | 1.166668 |
+| Random 64 seed 512 | Full / 5,617,308 B | full | — | 5,617,308 | 5,617,308 | 5,617,308 | 5,617,308 | 1.000000 | 2.000000 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Right shift 1048576 B | Full / 68,157,440 B | full | — | 67,108,864 | 67,108,864 | 68,157,440 | 68,157,440 | 1.000000 | 2.015625 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Right shift 256 B | Full / 67,109,120 B | full | — | 67,108,864 | 67,108,864 | 67,109,120 | 67,109,120 | 1.000000 | 2.000004 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,044,480 | 1,044,480 | 1.000000 | 1.015564 |
+| Right shift 4096 B | Full / 67,112,960 B | full | — | 67,108,864 | 67,108,864 | 67,112,960 | 67,112,960 | 1.000000 | 2.000061 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Single cycle | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,216 | 16,777,216 | 1,048,324 | 1,048,324 | 1.000000 | 1.062485 |
+| Single cycle | dag / 1,048,576 B / 2.000 | dag | dag | 16,777,216 | 16,777,216 | 1,048,576 | 1,048,576 | 1.000000 | 1.062500 |
+| Single cycle | Full / 16,777,216 B | full | — | 16,777,216 | 16,777,216 | 16,777,216 | 16,777,216 | 1.000000 | 2.000000 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | rotate | — | 16,777,216 | 16,777,216 | 8,200 | 8,200 | 1.000000 | 1.000489 |
+| Skew swap | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 67,108,868 | 67,108,868 | 1,048,324 | 1,048,324 | 1.000000 | 1.015621 |
+| Skew swap | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,868 | 67,108,868 | 1,032,448 | 1,032,448 | 1.000000 | 1.015385 |
+| Skew swap | Full / 67,108,868 B | full | — | 67,108,868 | 67,108,868 | 67,108,868 | 67,108,868 | 1.000000 | 2.000000 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | rotate | — | 67,108,868 | 67,108,868 | 32,788 | 32,788 | 1.000000 | 1.000489 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | dag / 1,048,576 B / 2.000 | dag | dag | 123,033,016 | 123,033,016 | 1,042,656 | 1,042,656 | 1.000000 | 1.008475 |
+| Three blocks | Full / 123,033,016 B | full | — | 123,033,016 | 123,033,016 | 123,033,016 | 123,033,016 | 1.000000 | 2.000000 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | reuse | reuse | 123,033,016 | 153,791,272 | 34,576,592 | 1,021,604 | 1.250000 | 1.531035 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti movement commands</summary>
+
+| Layout | Profile / grant / WA limit | Logical transfers | Move cmds | Copy cmds | Copy regions | Dispatches | Barriers | Command bound | Chains | Waves |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | 12,362 | 1,999 | 64 | 309 | 1,935 | 2,001 | 2,244 | 1,931 | 0 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | 24,303,616 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 1024 | Full / 96,165,888 B | 1,024 | 2 | 2 | 1,024 | 0 | 3 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 505 | 39 | 190 | 466 | 507 | 656 | 464 | 0 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | 5,979,136 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | 256 | 2 | 2 | 256 | 0 | 3 | 0 | 0 | 0 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | 2,691 | 501 | 29 | 200 | 472 | 502 | 672 | 472 | 0 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | 5,825,536 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | 255 | 2 | 2 | 255 | 0 | 3 | 0 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 484 | 24 | 165 | 460 | 485 | 625 | 460 | 0 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | 5,983,232 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | 256 | 2 | 2 | 256 | 0 | 3 | 0 | 0 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 1,802 | 255 | 254 | 1,801 | 1 | 143 | 1,802 | 0 | 142 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | 1,018,334,528 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Capture-109 | Full / 4,684,786,160 B | 112 | 14 | 14 | 112 | 0 | 3 | 0 | 0 | 0 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | 3,132 | 360 | 360 | 3,132 | 0 | 75 | 3,132 | 0 | 74 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | 1,005,952,642 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Capture-254 | Full / 4,700,110,720 B | 258 | 75 | 75 | 258 | 0 | 3 | 0 | 0 | 0 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | 2,321 | 189 | 188 | 2,320 | 1 | 60 | 2,321 | 0 | 59 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | 1,007,136,168 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Capture-261 | Full / 4,710,796,288 B | 265 | 53 | 53 | 265 | 0 | 3 | 0 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 11 | 3 | 5 | 8 | 12 | 13 | 8 | 0 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | 4,456,447 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | Full / 16,777,212 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | 4,196,352 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | 29 | 11 | 3 | 5 | 8 | 12 | 13 | 8 | 0 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | 39 | 19 | 5 | 6 | 14 | 21 | 20 | 12 | 0 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | 1 | 1 | 1 | 1 | 0 | 2 | 1 | 0 | 1 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | 4,194,304 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Disjoint copy | Full / 33,554,432 B | 3 | 3 | 3 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | 1 | 1 | 1 | 1 | 0 | 2 | 1 | 0 | 1 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | Full / 134,217,728 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 0 | 0 | 0 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 192 | 64 | 0 | 0 | 64 | 65 | 64 | 64 | 0 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 201 | 67 | 0 | 0 | 67 | 68 | 67 | 67 | 0 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | 174 | 36 | 1 | 2 | 35 | 37 | 37 | 35 | 0 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | 24,417,579 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Fibonacci swap | Full / 96,631,268 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | 24,169,619 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | 235 | 19 | 1 | 2 | 18 | 20 | 20 | 18 | 0 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | 174 | 36 | 1 | 2 | 35 | 37 | 37 | 35 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 3,696 | 29 | 216 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | Full / 148,443,804 B | 65 | 2 | 2 | 65 | 0 | 3 | 0 | 0 | 0 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 17,039,360 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 1048576 B | Full / 68,157,440 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 17,039,296 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 256 B | Full / 67,109,120 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | 17,038,336 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 4096 B | Full / 67,112,960 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 67 | 3 | 5 | 64 | 68 | 69 | 64 | 0 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | 33,814,545 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap | Full / 134,217,732 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | 33,570,826 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 6,478 | 212 | 1,315 | 6,266 | 6,479 | 7,581 | 6,266 | 0 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 1024 | Full / 2,220,906,456 B | 1,025 | 2 | 2 | 1,025 | 0 | 3 | 0 | 0 | 0 |
+| Random 16 | auto / 1,048,576 B / 2.000 | 278 | 43 | 4 | 20 | 39 | 44 | 59 | 39 | 0 |
+| Random 16 | dag / 1,048,576 B / 2.000 | 9,464,275 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 16 | Full / 36,833,928 B | 16 | 2 | 2 | 16 | 0 | 3 | 0 | 0 | 0 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | 856 | 68 | 1 | 15 | 67 | 69 | 82 | 67 | 0 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | 278 | 43 | 4 | 20 | 39 | 44 | 59 | 39 | 0 |
+| Random 256 | auto / 1,048,576 B / 2.000 | 10,713 | 1,431 | 67 | 340 | 1,364 | 1,432 | 1,704 | 1,364 | 0 |
+| Random 256 | dag / 1,048,576 B / 2.000 | 136,627,399 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 256 | Full / 545,462,628 B | 255 | 2 | 2 | 255 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 | auto / 1,048,576 B / 2.000 | 1,538 | 238 | 11 | 79 | 227 | 239 | 306 | 227 | 0 |
+| Random 64 | dag / 1,048,576 B / 2.000 | 32,002,184 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 | Full / 126,967,976 B | 63 | 2 | 2 | 63 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | 583 | 116 | 10 | 79 | 106 | 117 | 185 | 106 | 0 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | 1,695,872 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | 65 | 2 | 2 | 65 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | 479 | 65 | 3 | 65 | 62 | 66 | 127 | 62 | 0 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | 1,648,088 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | 64 | 2 | 2 | 64 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 615 | 119 | 10 | 85 | 109 | 120 | 194 | 109 | 0 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 1,638,383 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 seed 512 | Full / 5,617,308 B | 65 | 2 | 2 | 65 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 17,039,360 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 1048576 B | Full / 68,157,440 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 17,039,296 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 256 B | Full / 67,109,120 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | 17,038,336 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 4096 B | Full / 67,112,960 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Single cycle | auto / 1,048,576 B / 2.000 | 6 | 6 | 4 | 5 | 2 | 7 | 7 | 0 | 0 |
+| Single cycle | dag / 1,048,576 B / 2.000 | 4,456,448 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Single cycle | Full / 16,777,216 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | 4,196,354 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Skew swap | auto / 1,048,576 B / 2.000 | 6 | 6 | 4 | 5 | 2 | 7 | 7 | 0 | 0 |
+| Skew swap | dag / 1,048,576 B / 2.000 | 17,035,329 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Skew swap | Full / 67,108,868 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | 16,785,414 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | dag / 1,048,576 B / 2.000 | 31,018,918 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Three blocks | Full / 123,033,016 B | 3 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | 190 | 48 | 10 | 11 | 38 | 50 | 49 | 34 | 0 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti schedule counters</summary>
+
+| Layout | Profile / grant / WA limit | Program calls | Blocked repeats | DAG workers | Metadata B |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | 12,362 | 0 | 0 | 0 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 998,344 |
+| Aligned 1024 | Full / 96,165,888 B | 0 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | 0 | 0 | 261,120 | 245,176 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | 0 | 0 | 0 | 0 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | 2,691 | 0 | 0 | 0 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | 0 | 0 | 254,976 | 233,080 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | 0 | 0 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | 0 | 0 | 264,192 | 256,016 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | 0 | 0 | 0 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | 0 | 0 | 84,828,064 | 941,792 |
+| Capture-109 | Full / 4,684,786,160 B | 0 | 0 | 0 | 0 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | 0 | 0 | 110,049,922 | 1,551,728 |
+| Capture-254 | Full / 4,700,110,720 B | 0 | 0 | 0 | 0 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | 0 | 0 | 106,694,312 | 1,625,472 |
+| Capture-261 | Full / 4,710,796,288 B | 0 | 0 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 664 |
+| Coprime rotation | Full / 16,777,212 B | 0 | 0 | 0 | 0 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | 39 | 7 | 0 | 0 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | 0 | 0 | 4,194,304 | 312 |
+| Disjoint copy | Full / 33,554,432 B | 0 | 0 | 0 | 0 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | Full / 134,217,728 B | 0 | 0 | 0 | 0 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 192 | 0 | 0 | 0 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 201 | 0 | 0 | 0 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | 174 | 0 | 0 | 0 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 259,762 | 6,296 |
+| Fibonacci swap | Full / 96,631,268 B | 0 | 0 | 0 | 0 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | 235 | 0 | 0 | 0 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | 174 | 0 | 0 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Gaps 64 | Full / 148,443,804 B | 0 | 0 | 0 | 0 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 524,288 | 488 |
+| Left shift 1048576 B | Full / 68,157,440 B | 0 | 0 | 0 | 0 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Left shift 256 B | Full / 67,109,120 B | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Left shift 4096 B | Full / 67,112,960 B | 0 | 0 | 0 | 0 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 64 | 0 | 0 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 260,112 | 664 |
+| Near-equal swap | Full / 134,217,732 B | 0 | 0 | 0 | 0 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 0 | 0 | 0 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Random 1024 | Full / 2,220,906,456 B | 0 | 0 | 0 | 0 |
+| Random 16 | auto / 1,048,576 B / 2.000 | 278 | 0 | 0 | 0 |
+| Random 16 | dag / 1,048,576 B / 2.000 | 0 | 0 | 255,793 | 59,016 |
+| Random 16 | Full / 36,833,928 B | 0 | 0 | 0 | 0 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | 856 | 0 | 0 | 0 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | 278 | 0 | 0 | 0 |
+| Random 256 | auto / 1,048,576 B / 2.000 | 10,713 | 0 | 0 | 0 |
+| Random 256 | dag / 1,048,576 B / 2.000 | 0 | 0 | 261,742 | 1,142,408 |
+| Random 256 | Full / 545,462,628 B | 0 | 0 | 0 | 0 |
+| Random 64 | auto / 1,048,576 B / 2.000 | 1,538 | 2 | 0 | 0 |
+| Random 64 | dag / 1,048,576 B / 2.000 | 0 | 0 | 260,190 | 267,888 |
+| Random 64 | Full / 126,967,976 B | 0 | 0 | 0 | 0 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | 583 | 0 | 0 | 0 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | 0 | 0 | 242,275 | 196,136 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | 0 | 0 | 0 | 0 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | 479 | 0 | 0 | 0 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | 0 | 0 | 235,444 | 203,352 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | 0 | 0 | 0 | 0 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 615 | 0 | 0 | 0 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 0 | 0 | 234,056 | 201,928 |
+| Random 64 seed 512 | Full / 5,617,308 B | 0 | 0 | 0 | 0 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 524,288 | 488 |
+| Right shift 1048576 B | Full / 68,157,440 B | 0 | 0 | 0 | 0 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Right shift 256 B | Full / 67,109,120 B | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Right shift 4096 B | Full / 67,112,960 B | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Single cycle | auto / 1,048,576 B / 2.000 | 6 | 0 | 0 | 0 |
+| Single cycle | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Single cycle | Full / 16,777,216 B | 0 | 0 | 0 | 0 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Skew swap | auto / 1,048,576 B / 2.000 | 6 | 0 | 0 | 0 |
+| Skew swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 258,112 | 488 |
+| Skew swap | Full / 67,108,868 B | 0 | 0 | 0 | 0 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | dag / 1,048,576 B / 2.000 | 0 | 0 | 260,664 | 840 |
+| Three blocks | Full / 123,033,016 B | 0 | 0 | 0 | 0 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | 190 | 3 | 0 | 0 |
+
+</details>
+
+<details>
+<summary>Arc A770 timings (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Route | Trials | Plan med. | Schedule med. | Record med. | GPU first | GPU med. | GPU min–max | Total first | Total med. | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.338 | 3.724 | 1.213 | 21.123 | 20.639 | 20.624–20.641 | 28.519 | 26.386 | 26.272–26.862 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.613 | 0.208 | 0.919 | 20.331 | 19.690 | 17.325–20.116 | 25.444 | 22.534 | 18.837–23.295 |
+| Aligned 1024 | Full / 96,165,888 B | full | 3 | 0.000 | 0.000 | 2.205 | 8.892 | 8.665 | 7.472–8.667 | 12.652 | 11.198 | 10.179–11.200 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.076 | 0.675 | 0.393 | 5.107 | 5.094 | 5.090–5.284 | 8.102 | 6.695 | 6.570–6.856 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.086 | 0.038 | 0.179 | 6.353 | 6.337 | 6.306–6.623 | 8.936 | 7.021 | 7.012–7.341 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | full | 3 | 0.000 | 0.000 | 0.557 | 2.152 | 2.146 | 2.143–2.155 | 3.511 | 3.043 | 3.031–3.046 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.078 | 0.646 | 0.418 | 4.839 | 4.843 | 4.843–4.844 | 8.131 | 6.332 | 6.326–6.453 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.085 | 0.033 | 0.181 | 6.276 | 6.305 | 6.267–6.655 | 7.985 | 7.057 | 6.959–7.358 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | full | 3 | 0.000 | 0.000 | 0.555 | 2.163 | 2.173 | 2.146–2.193 | 3.392 | 3.088 | 3.036–3.105 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.080 | 0.675 | 0.362 | 5.048 | 5.043 | 5.043–5.160 | 8.161 | 6.521 | 6.513–6.808 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.088 | 0.037 | 0.193 | 6.443 | 6.401 | 6.377–6.468 | 8.219 | 7.111 | 7.082–7.204 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | full | 3 | 0.000 | 0.000 | 0.554 | 2.256 | 2.134 | 2.133–2.139 | 3.685 | 3.024 | 3.012–3.035 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | 3 | 0.168 | 0.364 | 3.323 | 39.155 | 39.189 | 39.112–39.317 | 44.734 | 43.716 | 43.585–43.832 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.167 | 0.282 | 0.645 | 2,942.292 | 2,935.037 | 2,933.980–2,936.091 | 2,946.376 | 2,936.522 | 2,935.875–2,937.578 |
+| Capture-109 | Full / 4,684,786,160 B | full | 3 | 0.000 | 0.000 | 0.419 | 57.044 | 57.059 | 56.934–57.061 | 58.914 | 57.738 | 57.651–58.028 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | waves | 3 | 1.421 | 0.852 | 6.740 | 64.130 | 68.200 | 64.593–68.204 | 76.413 | 77.620 | 73.826–77.912 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.330 | 0.449 | 3.638 | 7,804.448 | 7,815.754 | 7,814.571–7,816.589 | 7,809.421 | 7,819.839 | 7,818.849–7,821.895 |
+| Capture-254 | Full / 4,700,110,720 B | full | 3 | 0.000 | 0.000 | 0.688 | 56.177 | 55.248 | 55.100–55.279 | 57.554 | 56.339 | 56.256–56.484 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | waves | 3 | 1.314 | 0.595 | 4.566 | 42.138 | 52.585 | 49.759–54.408 | 52.177 | 59.739 | 55.925–62.148 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.336 | 0.458 | 2.089 | 5,316.795 | 5,322.667 | 5,319.090–5,328.616 | 5,320.836 | 5,325.601 | 5,322.281–5,331.680 |
+| Capture-261 | Full / 4,710,796,288 B | full | 3 | 0.000 | 0.000 | 0.728 | 54.851 | 54.256 | 54.171–54.774 | 55.849 | 55.455 | 55.263–55.840 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.005 | 0.012 | 0.034 | 0.398 | 0.450 | 0.449–0.452 | 0.796 | 0.872 | 0.869–0.892 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | dag | 3 | 0.005 | 0.001 | 0.053 | 3.868 | 4.598 | 4.583–4.794 | 5.638 | 5.056 | 5.043–5.265 |
+| Coprime rotation | Full / 16,777,212 B | full | 3 | 0.000 | 0.000 | 0.024 | 0.693 | 0.783 | 0.768–0.789 | 1.042 | 1.174 | 1.132–1.194 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.020 | 0.285 | 0.319 | 0.319–0.331 | 0.817 | 0.719 | 0.695–0.744 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.005 | 0.009 | 0.036 | 0.399 | 0.449 | 0.445–0.452 | 1.039 | 0.852 | 0.842–0.884 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.006 | 0.015 | 0.041 | 0.511 | 0.578 | 0.578–0.580 | 1.118 | 1.005 | 0.984–1.080 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | waves | 3 | 0.005 | 0.003 | 0.024 | 0.243 | 0.254 | 0.242–0.262 | 0.629 | 0.623 | 0.609–0.645 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | dag | 3 | 0.005 | 0.001 | 0.057 | 6.599 | 6.596 | 6.595–6.602 | 8.508 | 7.061 | 7.040–7.064 |
+| Disjoint copy | Full / 33,554,432 B | full | 3 | 0.000 | 0.000 | 0.022 | 0.708 | 0.715 | 0.700–0.731 | 1.066 | 1.072 | 1.056–1.100 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | waves | 3 | 0.006 | 0.003 | 0.021 | 0.250 | 0.260 | 0.250–0.269 | 0.614 | 0.619 | 0.606–0.633 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.089 | 3.582 | 3.583 | 3.583–3.583 | 4.207 | 4.094 | 4.092–4.100 |
+| Equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.089 | 3.584 | 3.583 | 3.583–3.584 | 4.092 | 4.087 | 4.086–4.093 |
+| Equal swap | Full / 134,217,728 B | full | 3 | 0.000 | 0.000 | 0.046 | 3.592 | 3.474 | 3.445–3.542 | 3.986 | 3.868 | 3.845–3.940 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.043 | 1.074 | 1.075 | 1.074–1.076 | 1.642 | 1.475 | 1.471–1.496 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.011 | 0.086 | 2.976 | 2.984 | 2.981–2.988 | 3.437 | 3.444 | 3.442–3.451 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.013 | 0.089 | 2.989 | 2.988 | 2.986–2.990 | 3.642 | 3.462 | 3.460–3.523 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.010 | 0.025 | 0.086 | 1.302 | 1.301 | 1.297–1.676 | 1.842 | 1.744 | 1.694–2.133 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.011 | 0.004 | 0.092 | 57.299 | 53.638 | 49.793–58.165 | 59.530 | 54.447 | 50.601–59.092 |
+| Fibonacci swap | Full / 96,631,268 B | full | 3 | 0.000 | 0.000 | 0.051 | 2.241 | 1.712 | 1.387–2.229 | 2.638 | 2.096 | 1.733–2.620 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.045 | 20.661 | 20.000 | 19.967–20.099 | 21.258 | 20.375 | 20.308–20.473 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.010 | 0.018 | 0.058 | 1.921 | 1.384 | 1.168–1.862 | 2.461 | 1.791 | 1.533–2.303 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.010 | 0.024 | 0.089 | 1.467 | 1.469 | 1.451–1.888 | 1.895 | 1.905 | 1.853–2.317 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.141 | 8.345 | 2.232 | 50.317 | 50.605 | 43.005–57.358 | 64.528 | 61.974 | 54.393–68.977 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.157 | 0.225 | 0.542 | 95.516 | 151.516 | 114.282–170.510 | 96.933 | 153.072 | 115.695–173.361 |
+| Gaps 64 | Full / 148,443,804 B | full | 3 | 0.000 | 0.000 | 0.307 | 3.752 | 4.491 | 3.855–5.142 | 4.289 | 5.171 | 4.460–6.032 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | dag | 3 | 0.610 | 5.960 | 0.947 | 98.392 | 220.517 | 116.122–223.528 | 106.959 | 228.928 | 123.478–231.763 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.005 | 0.043 | 0.676 | 0.670 | 0.667–0.674 | 1.293 | 1.080 | 1.063–1.307 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.001 | 0.080 | 4.183 | 4.196 | 4.179–4.202 | 6.417 | 4.711 | 4.687–4.972 |
+| Left shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.043 | 1.768 | 1.827 | 1.783–1.829 | 2.155 | 2.244 | 2.216–2.256 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.006 | 0.004 | 0.043 | 1.063 | 1.061 | 1.060–1.065 | 1.704 | 1.466 | 1.448–1.546 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.006 | 0.002 | 0.090 | 3.442 | 3.443 | 3.435–3.453 | 5.365 | 3.958 | 3.956–3.963 |
+| Left shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.044 | 1.855 | 1.801 | 1.735–1.860 | 2.251 | 2.186 | 2.101–2.240 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.038 | 1.651 | 1.650 | 1.645–1.694 | 2.285 | 2.062 | 2.050–2.099 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.096 | 3.457 | 3.443 | 3.433–3.452 | 5.371 | 3.956 | 3.954–3.961 |
+| Left shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.042 | 1.719 | 1.781 | 1.777–1.801 | 2.194 | 2.164 | 2.160–2.513 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.021 | 0.109 | 3.196 | 2.931 | 2.926–3.184 | 4.155 | 3.459 | 3.448–3.680 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.091 | 47.615 | 42.874 | 42.845–50.634 | 49.905 | 43.767 | 43.419–51.227 |
+| Near-equal swap | Full / 134,217,732 B | full | 3 | 0.000 | 0.000 | 0.052 | 3.571 | 3.533 | 3.504–3.577 | 4.000 | 3.919 | 3.897–4.004 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.045 | 1.939 | 1.940 | 1.938–1.941 | 2.565 | 2.340 | 2.337–2.350 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | 3 | 2.967 | 16.941 | 3.495 | 70.316 | 74.130 | 74.112–76.098 | 102.155 | 98.318 | 96.969–98.327 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.943 | 2.085 | 4.485 | 1,183.955 | 1,184.263 | 1,183.304–1,191.995 | 1,195.383 | 1,192.576 | 1,191.258–1,198.793 |
+| Random 1024 | Full / 2,220,906,456 B | full | 3 | 0.000 | 0.000 | 2.680 | 77.916 | 74.575 | 74.079–77.479 | 81.078 | 77.597 | 77.568–80.774 |
+| Random 16 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.018 | 0.069 | 0.084 | 1.116 | 0.673 | 0.637–0.714 | 1.642 | 1.125 | 1.109–1.261 |
+| Random 16 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.018 | 0.016 | 0.104 | 42.517 | 26.457 | 22.214–31.850 | 44.804 | 26.955 | 22.716–32.722 |
+| Random 16 | Full / 36,833,928 B | full | 3 | 0.000 | 0.000 | 0.108 | 2.030 | 1.077 | 0.946–1.410 | 2.723 | 1.470 | 1.301–1.898 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.021 | 0.058 | 0.116 | 1.508 | 0.932 | 0.739–1.130 | 2.258 | 1.419 | 1.327–1.690 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.021 | 0.071 | 0.102 | 1.121 | 0.638 | 0.569–0.841 | 1.794 | 1.118 | 1.094–1.379 |
+| Random 256 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.206 | 2.072 | 1.097 | 25.423 | 25.096 | 25.025–25.128 | 30.108 | 28.975 | 28.790–29.191 |
+| Random 256 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.203 | 0.490 | 0.741 | 304.028 | 306.845 | 305.903–458.016 | 308.969 | 309.053 | 308.029–460.556 |
+| Random 256 | Full / 545,462,628 B | full | 3 | 0.000 | 0.000 | 0.747 | 20.392 | 26.495 | 21.720–27.685 | 22.966 | 27.628 | 23.160–28.780 |
+| Random 64 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.056 | 0.338 | 0.251 | 2.907 | 2.758 | 2.413–3.435 | 4.021 | 3.703 | 3.399–4.399 |
+| Random 64 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.056 | 0.073 | 0.243 | 81.285 | 60.033 | 54.356–73.912 | 84.229 | 61.107 | 55.630–74.772 |
+| Random 64 | Full / 126,967,976 B | full | 3 | 0.000 | 0.000 | 0.254 | 2.893 | 2.988 | 2.753–3.589 | 4.199 | 3.569 | 3.340–4.204 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.040 | 0.132 | 0.175 | 1.249 | 1.252 | 1.246–1.707 | 2.715 | 1.973 | 1.928–2.450 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.036 | 0.045 | 0.147 | 15.314 | 13.448 | 13.365–13.451 | 17.433 | 14.114 | 13.972–14.151 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | full | 3 | 0.000 | 0.000 | 0.194 | 0.653 | 0.896 | 0.651–0.896 | 1.444 | 1.512 | 1.188–1.622 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.035 | 0.111 | 0.162 | 0.977 | 1.024 | 1.022–1.314 | 2.624 | 1.769 | 1.660–2.073 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.035 | 0.044 | 0.150 | 12.930 | 12.987 | 12.918–13.045 | 14.974 | 13.663 | 13.654–13.756 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | full | 3 | 0.000 | 0.000 | 0.180 | 0.637 | 0.641 | 0.640–0.837 | 1.270 | 1.188 | 1.160–1.491 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.038 | 0.131 | 0.175 | 1.337 | 1.337 | 1.336–1.413 | 2.864 | 2.078 | 2.068–2.116 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.036 | 0.047 | 0.323 | 13.343 | 14.144 | 13.569–14.153 | 15.351 | 14.943 | 14.354–15.072 |
+| Random 64 seed 512 | Full / 5,617,308 B | full | 3 | 0.000 | 0.000 | 0.174 | 0.656 | 0.901 | 0.695–0.902 | 1.442 | 1.498 | 1.222–1.548 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.038 | 0.679 | 0.668 | 0.666–0.672 | 1.292 | 1.230 | 1.144–1.348 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.079 | 4.139 | 4.126 | 4.123–4.130 | 6.080 | 4.722 | 4.620–4.848 |
+| Right shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.038 | 1.794 | 1.795 | 1.746–1.810 | 2.376 | 2.283 | 2.227–2.842 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.044 | 1.066 | 1.061 | 1.059–1.063 | 1.621 | 1.468 | 1.463–1.537 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.088 | 3.444 | 3.458 | 3.444–3.464 | 5.575 | 3.965 | 3.951–3.972 |
+| Right shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.049 | 1.815 | 1.835 | 1.755–1.859 | 2.197 | 2.228 | 2.125–2.236 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.044 | 1.705 | 1.700 | 1.660–1.708 | 2.253 | 2.107 | 2.062–2.123 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.082 | 3.440 | 3.442 | 3.438–3.443 | 5.424 | 3.942 | 3.942–3.946 |
+| Right shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.044 | 1.781 | 1.831 | 1.758–1.884 | 2.155 | 2.220 | 2.138–2.361 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.043 | 1.711 | 1.689 | 1.668–1.697 | 2.103 | 2.096 | 2.092–2.098 |
+| Single cycle | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.006 | 0.010 | 0.038 | 0.424 | 0.422 | 0.405–0.423 | 1.015 | 0.863 | 0.848–0.921 |
+| Single cycle | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.058 | 1.980 | 1.984 | 1.975–1.991 | 3.956 | 2.470 | 2.455–2.484 |
+| Single cycle | Full / 16,777,216 B | full | 3 | 0.000 | 0.000 | 0.024 | 1.181 | 1.171 | 1.171–1.210 | 1.587 | 1.574 | 1.571–1.609 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.023 | 0.260 | 0.260 | 0.260–0.262 | 0.836 | 0.674 | 0.662–0.680 |
+| Skew swap | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.013 | 0.056 | 1.042 | 1.053 | 1.047–1.062 | 1.647 | 1.497 | 1.466–1.551 |
+| Skew swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.089 | 4.028 | 3.992 | 3.984–4.028 | 6.004 | 4.544 | 4.479–4.545 |
+| Skew swap | Full / 67,108,868 B | full | 3 | 0.000 | 0.000 | 0.048 | 4.474 | 4.541 | 4.479–4.618 | 4.868 | 4.992 | 4.866–4.994 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.041 | 0.780 | 0.777 | 0.775–0.778 | 1.323 | 1.164 | 1.152–1.172 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.025 | 0.063 | 2.252 | 2.239 | 2.230–2.255 | 2.753 | 2.698 | 2.698–2.732 |
+| Three blocks | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.092 | 39.226 | 42.648 | 40.753–44.245 | 41.301 | 43.296 | 41.345–45.233 |
+| Three blocks | Full / 123,033,016 B | full | 3 | 0.000 | 0.000 | 0.050 | 4.337 | 4.286 | 4.282–4.321 | 4.726 | 4.711 | 4.683–4.739 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.018 | 0.062 | 2.226 | 2.235 | 2.230–2.254 | 2.673 | 2.709 | 2.672–2.806 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | reuse | 3 | 0.008 | 0.026 | 0.106 | 3.041 | 3.034 | 3.025–3.043 | 3.744 | 3.553 | 3.522–3.798 |
+
+</details>
+
+<details>
+<summary>Arc A770 host timing ranges (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Plan first | Plan min–max | Schedule first | Schedule min–max | Record first | Record min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | 0.349 | 0.338–0.599 | 4.113 | 3.724–4.039 | 1.388 | 1.209–1.232 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | 1.042 | 0.337–0.617 | 0.202 | 0.203–0.211 | 3.034 | 0.572–0.923 |
+| Aligned 1024 | Full / 96,165,888 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 2.131 | 2.186–2.383 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 0.121 | 0.076–0.105 | 0.795 | 0.667–0.742 | 0.949 | 0.392–0.408 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | 0.245 | 0.082–0.095 | 0.034 | 0.037–0.038 | 1.516 | 0.176–0.193 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.552 | 0.553–0.572 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | 0.235 | 0.073–0.083 | 1.071 | 0.637–0.759 | 0.708 | 0.412–0.422 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | 0.112 | 0.081–0.106 | 0.034 | 0.033–0.034 | 0.758 | 0.175–0.183 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.577 | 0.554–0.573 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 0.252 | 0.077–0.086 | 1.087 | 0.661–0.864 | 0.681 | 0.358–0.370 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | 0.122 | 0.086–0.090 | 0.037 | 0.037–0.041 | 0.784 | 0.191–0.209 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.562 | 0.544–0.567 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0.172 | 0.165–0.169 | 0.356 | 0.361–0.378 | 3.585 | 3.319–3.355 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | 0.803 | 0.164–0.186 | 0.284 | 0.278–0.292 | 2.212 | 0.617–1.022 |
+| Capture-109 | Full / 4,684,786,160 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.428 | 0.417–0.420 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | 0.698 | 0.324–1.430 | 0.864 | 0.848–0.868 | 7.159 | 6.725–7.173 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | 1.564 | 0.325–1.415 | 0.452 | 0.444–0.451 | 2.917 | 3.534–3.720 |
+| Capture-254 | Full / 4,700,110,720 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.693 | 0.688–0.691 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | 1.632 | 0.325–1.318 | 0.599 | 0.590–0.604 | 4.899 | 4.566–5.008 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | 0.489 | 0.325–0.637 | 0.459 | 0.457–0.460 | 2.802 | 1.971–2.219 |
+| Capture-261 | Full / 4,710,796,288 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.719 | 0.728–0.739 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 0.008 | 0.004–0.005 | 0.017 | 0.012–0.013 | 0.049 | 0.034–0.034 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | 0.005 | 0.005–0.005 | 0.001 | 0.001–0.001 | 1.024 | 0.052–0.053 |
+| Coprime rotation | Full / 16,777,212 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.025 | 0.024–0.024 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.170 | 0.020–0.021 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | 0.017 | 0.005–0.005 | 0.010 | 0.008–0.009 | 0.217 | 0.036–0.042 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | 0.007 | 0.006–0.007 | 0.016 | 0.014–0.017 | 0.261 | 0.041–0.048 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | 0.008 | 0.005–0.005 | 0.003 | 0.003–0.004 | 0.030 | 0.021–0.027 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | 0.015 | 0.005–0.005 | 0.001 | 0.000–0.001 | 1.093 | 0.055–0.061 |
+| Disjoint copy | Full / 33,554,432 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.027 | 0.022–0.023 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | 0.006 | 0.005–0.007 | 0.004 | 0.003–0.003 | 0.021 | 0.021–0.024 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0.014 | 0.007–0.007 | 0.001 | 0.001–0.002 | 0.197 | 0.085–0.091 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 0.008 | 0.007–0.007 | 0.001 | 0.001–0.001 | 0.090 | 0.088–0.089 |
+| Equal swap | Full / 134,217,728 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.045–0.046 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.209 | 0.043–0.047 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.011 | 0.011–0.012 | 0.086 | 0.084–0.090 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 0.022 | 0.007–0.007 | 0.013 | 0.012–0.013 | 0.252 | 0.088–0.089 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | 0.010 | 0.009–0.010 | 0.025 | 0.025–0.026 | 0.171 | 0.086–0.087 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | 0.010 | 0.010–0.011 | 0.004 | 0.004–0.004 | 1.145 | 0.091–0.094 |
+| Fibonacci swap | Full / 96,631,268 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.049 | 0.049–0.052 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.207 | 0.043–0.045 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | 0.011 | 0.010–0.010 | 0.018 | 0.018–0.018 | 0.156 | 0.057–0.066 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | 0.010 | 0.009–0.011 | 0.025 | 0.024–0.025 | 0.085 | 0.086–0.093 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 0.809 | 0.138–0.157 | 8.934 | 8.321–8.435 | 2.240 | 2.219–2.238 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | 0.241 | 0.139–0.609 | 0.230 | 0.224–0.280 | 0.579 | 0.485–0.948 |
+| Gaps 64 | Full / 148,443,804 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.257 | 0.262–0.325 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | 0.511 | 0.157–0.740 | 5.920 | 5.935–6.038 | 1.463 | 0.462–0.951 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.005 | 0.004–0.005 | 0.181 | 0.037–0.045 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.009 | 0.007–0.008 | 0.002 | 0.001–0.001 | 1.165 | 0.077–0.084 |
+| Left shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.039–0.048 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0.009 | 0.006–0.007 | 0.012 | 0.004–0.004 | 0.274 | 0.032–0.045 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.006–0.007 | 0.002 | 0.002–0.002 | 1.073 | 0.089–0.090 |
+| Left shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.055 | 0.042–0.046 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.010 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.265 | 0.038–0.048 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.071 | 0.081–0.096 |
+| Left shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.054 | 0.040–0.045 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.022 | 0.021–0.021 | 0.240 | 0.109–0.111 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | 0.017 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.081 | 0.089–0.097 |
+| Near-equal swap | Full / 134,217,732 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.049 | 0.050–0.056 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.267 | 0.045–0.046 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 6.804 | 0.956–3.049 | 18.300 | 15.662–17.027 | 3.984 | 3.490–3.522 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | 1.814 | 0.940–1.277 | 1.905 | 1.893–2.086 | 6.639 | 3.071–4.551 |
+| Random 1024 | Full / 2,220,906,456 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 2.797 | 2.677–3.169 |
+| Random 16 | auto / 1,048,576 B / 2.000 | 0.018 | 0.017–0.019 | 0.070 | 0.067–0.069 | 0.091 | 0.078–0.099 |
+| Random 16 | dag / 1,048,576 B / 2.000 | 0.017 | 0.017–0.030 | 0.017 | 0.016–0.016 | 1.076 | 0.089–0.106 |
+| Random 16 | Full / 36,833,928 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.108 | 0.090–0.131 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | 0.059 | 0.020–0.022 | 0.080 | 0.057–0.066 | 0.246 | 0.105–0.131 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | 0.022 | 0.019–0.022 | 0.072 | 0.071–0.072 | 0.214 | 0.090–0.117 |
+| Random 256 | auto / 1,048,576 B / 2.000 | 0.205 | 0.203–0.206 | 2.527 | 2.069–2.073 | 1.234 | 0.872–1.097 |
+| Random 256 | dag / 1,048,576 B / 2.000 | 0.910 | 0.202–0.205 | 0.475 | 0.483–0.492 | 2.512 | 0.727–0.873 |
+| Random 256 | Full / 545,462,628 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.793 | 0.740–0.754 |
+| Random 64 | auto / 1,048,576 B / 2.000 | 0.088 | 0.056–0.061 | 0.347 | 0.336–0.349 | 0.390 | 0.248–0.253 |
+| Random 64 | dag / 1,048,576 B / 2.000 | 0.238 | 0.056–0.058 | 0.073 | 0.073–0.074 | 1.516 | 0.239–0.243 |
+| Random 64 | Full / 126,967,976 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.314 | 0.250–0.258 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | 0.183 | 0.034–0.040 | 0.163 | 0.132–0.136 | 0.307 | 0.165–0.175 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | 0.058 | 0.034–0.059 | 0.045 | 0.045–0.045 | 1.076 | 0.145–0.150 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.199 | 0.190–0.196 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | 0.180 | 0.033–0.038 | 0.143 | 0.111–0.122 | 0.296 | 0.157–0.165 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | 0.056 | 0.034–0.057 | 0.044 | 0.044–0.044 | 1.073 | 0.146–0.160 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.180 | 0.175–0.193 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 0.199 | 0.035–0.043 | 0.163 | 0.131–0.135 | 0.330 | 0.171–0.176 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 0.051 | 0.035–0.058 | 0.047 | 0.047–0.048 | 1.063 | 0.319–0.333 |
+| Random 64 seed 512 | Full / 5,617,308 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.215 | 0.172–0.178 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.015 | 0.007–0.008 | 0.004 | 0.003–0.004 | 0.244 | 0.029–0.039 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.001–0.002 | 1.074 | 0.068–0.084 |
+| Right shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.038 | 0.038–0.042 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.179 | 0.043–0.046 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0.018 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.119 | 0.085–0.089 |
+| Right shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.045–0.053 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.188 | 0.040–0.052 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | 0.024 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.128 | 0.079–0.086 |
+| Right shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.039–0.048 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.004 | 0.004–0.004 | 0.040 | 0.042–0.044 |
+| Single cycle | auto / 1,048,576 B / 2.000 | 0.008 | 0.006–0.007 | 0.011 | 0.009–0.012 | 0.182 | 0.034–0.041 |
+| Single cycle | dag / 1,048,576 B / 2.000 | 0.022 | 0.006–0.008 | 0.002 | 0.002–0.002 | 1.083 | 0.055–0.062 |
+| Single cycle | Full / 16,777,216 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.028 | 0.024–0.028 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.178 | 0.022–0.024 |
+| Skew swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.012 | 0.013–0.014 | 0.227 | 0.048–0.066 |
+| Skew swap | dag / 1,048,576 B / 2.000 | 0.025 | 0.007–0.007 | 0.002 | 0.002–0.002 | 1.147 | 0.075–0.090 |
+| Skew swap | Full / 67,108,868 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.049 | 0.042–0.049 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.188 | 0.030–0.044 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 0.008 | 0.008–0.014 | 0.025 | 0.025–0.025 | 0.113 | 0.062–0.064 |
+| Three blocks | dag / 1,048,576 B / 2.000 | 0.012 | 0.008–0.010 | 0.002 | 0.002–0.002 | 1.244 | 0.087–0.098 |
+| Three blocks | Full / 123,033,016 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.052 | 0.050–0.052 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | 0.008 | 0.008–0.009 | 0.017 | 0.017–0.018 | 0.064 | 0.060–0.062 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | 0.009 | 0.008–0.009 | 0.027 | 0.026–0.026 | 0.310 | 0.106–0.112 |
+
+</details>
+
+<details>
+<summary>Arc A770 traffic and scratch</summary>
+
+| Layout | Profile / grant / WA limit | Route | Reason / fallback | Moved B | Managed B | Scratch writes B | Peak scratch B | Managed WA | Total WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | reuse | reuse | 96,165,888 | 126,603,264 | 31,469,568 | 1,028,096 | 1.316509 | 1.643752 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | dag | dag | 96,165,888 | 96,165,888 | 1,048,576 | 1,048,576 | 1.000000 | 1.010904 |
+| Aligned 1024 | Full / 96,165,888 B | full | — | 96,165,888 | 96,165,888 | 96,165,888 | 96,165,888 | 1.000000 | 2.000000 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | dag | 22,925,312 | 22,925,312 | 991,232 | 991,232 | 1.000000 | 1.043237 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | full | — | 22,925,312 | 22,925,312 | 22,925,312 | 22,925,312 | 1.000000 | 2.000000 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,282,240 | 29,573,120 | 8,331,264 | 1,040,384 | 1.327206 | 1.701103 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | dag | 22,282,240 | 22,282,240 | 1,019,904 | 1,019,904 | 1.000000 | 1.045772 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | full | — | 22,282,240 | 22,282,240 | 22,282,240 | 22,282,240 | 1.000000 | 2.000000 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,892,544 | 28,733,440 | 6,909,952 | 1,040,384 | 1.255144 | 1.556987 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | dag | dag | 22,892,544 | 22,892,544 | 1,040,384 | 1,040,384 | 1.000000 | 1.045446 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | full | — | 22,892,544 | 22,892,544 | 22,892,544 | 22,892,544 | 1.000000 | 2.000000 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 4,072,341,504 | 4,072,341,504 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | dag | dag | 4,072,341,504 | 4,072,341,504 | 996,608 | 996,608 | 1.000000 | 1.000245 |
+| Capture-109 | Full / 4,684,786,160 B | full | — | 4,072,341,504 | 4,072,341,504 | 4,684,786,160 | 4,684,786,160 | 1.000000 | 2.150391 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | waves | bounded_open_paths | 4,023,140,352 | 4,023,140,352 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | dag | dag | 4,023,140,352 | 4,023,140,352 | 670,216 | 670,216 | 1.000000 | 1.000167 |
+| Capture-254 | Full / 4,700,110,720 B | full | — | 4,023,140,352 | 4,023,140,352 | 4,700,110,720 | 4,700,110,720 | 1.000000 | 2.168269 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 4,027,624,448 | 4,027,624,448 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | dag | dag | 4,027,624,448 | 4,027,624,448 | 920,224 | 920,224 | 1.000000 | 1.000228 |
+| Capture-261 | Full / 4,710,796,288 B | full | — | 4,027,624,448 | 4,027,624,448 | 4,710,796,288 | 4,710,796,288 | 1.000000 | 2.169622 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | dag | dag | 16,777,212 | 16,777,212 | 1,048,576 | 1,048,576 | 1.000000 | 1.062500 |
+| Coprime rotation | Full / 16,777,212 B | full | — | 16,777,212 | 16,777,212 | 16,777,212 | 16,777,212 | 1.000000 | 2.000000 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | rotate | — | 16,777,212 | 16,777,212 | 8,196 | 8,196 | 1.000000 | 1.000489 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | reuse | reuse | 16,777,212 | 18,874,364 | 9,433,344 | 1,044,740 | 1.125000 | 1.687271 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | waves | bounded_open_paths | 16,777,216 | 16,777,216 | 0 | 0 | 1.000000 | 1.000000 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | dag | dag | 16,777,216 | 16,777,216 | 0 | 0 | 1.000000 | 1.000000 |
+| Disjoint copy | Full / 33,554,432 B | full | — | 16,777,216 | 16,777,216 | 33,554,432 | 33,554,432 | 1.000000 | 3.000000 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | waves | bounded_open_paths | 16,777,216 | 16,777,216 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | dag / 1,048,576 B / 2.000 | dag | dag | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | Full / 134,217,728 B | full | — | 134,217,728 | 134,217,728 | 134,217,728 | 134,217,728 | 1.000000 | 2.000000 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | — | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,728 | 134,217,728 | 67,108,864 | 1,048,576 | 1.000000 | 1.500000 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,728 | 134,217,728 | 67,108,864 | 1,015,808 | 1.000000 | 1.500000 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | reuse | reuse | 96,631,268 | 126,884,808 | 31,039,212 | 1,024,988 | 1.313082 | 1.634295 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | dag | dag | 96,631,268 | 96,631,268 | 1,039,048 | 1,039,048 | 1.000000 | 1.010753 |
+| Fibonacci swap | Full / 96,631,268 B | full | — | 96,631,268 | 96,631,268 | 96,631,268 | 96,631,268 | 1.000000 | 2.000000 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | rotate | — | 96,631,268 | 96,631,268 | 47,208 | 47,208 | 1.000000 | 1.000489 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 96,631,268 | 96,631,268 | 785,672 | 785,672 | 1.000000 | 1.008131 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | reuse | reuse | 96,631,268 | 126,884,808 | 31,039,212 | 1,024,988 | 1.313082 | 1.634295 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | dag | dag | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Gaps 64 | Full / 148,443,804 B | full | — | 146,407,780 | 146,407,780 | 148,443,804 | 148,443,804 | 1.000000 | 2.013907 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | dag | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Left shift 1048576 B | Full / 68,157,440 B | full | — | 67,108,864 | 67,108,864 | 68,157,440 | 68,157,440 | 1.000000 | 2.015625 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Left shift 256 B | Full / 67,109,120 B | full | — | 67,108,864 | 67,108,864 | 67,109,120 | 67,109,120 | 1.000000 | 2.000004 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,044,480 | 1,044,480 | 1.000000 | 1.015564 |
+| Left shift 4096 B | Full / 67,112,960 B | full | — | 67,108,864 | 67,108,864 | 67,112,960 | 67,112,960 | 1.000000 | 2.000061 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,732 | 134,217,732 | 67,108,868 | 1,048,576 | 1.000000 | 1.500000 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | dag | dag | 134,217,732 | 134,217,732 | 1,040,448 | 1,040,448 | 1.000000 | 1.007752 |
+| Near-equal swap | Full / 134,217,732 B | full | — | 134,217,732 | 134,217,732 | 134,217,732 | 134,217,732 | 1.000000 | 2.000000 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | rotate | — | 134,217,732 | 134,217,732 | 65,572 | 65,572 | 1.000000 | 1.000489 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | reuse | 2,220,906,456 | 2,732,926,944 | 512,937,128 | 917,504 | 1.230546 | 1.461504 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | dag | dag | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Random 1024 | Full / 2,220,906,456 B | full | — | 2,220,906,456 | 2,220,906,456 | 2,220,906,456 | 2,220,906,456 | 1.000000 | 2.000000 |
+| Random 16 | auto / 1,048,576 B / 2.000 | reuse | reuse | 36,833,928 | 43,992,712 | 8,095,232 | 1,039,584 | 1.194353 | 1.414129 |
+| Random 16 | dag / 1,048,576 B / 2.000 | dag | dag | 36,833,928 | 36,833,928 | 1,023,172 | 1,023,172 | 1.000000 | 1.027778 |
+| Random 16 | Full / 36,833,928 B | full | — | 36,833,928 | 36,833,928 | 36,833,928 | 36,833,928 | 1.000000 | 2.000000 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 36,833,928 | 36,833,928 | 1,045,228 | 1,045,228 | 1.000000 | 1.028377 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | reuse | reuse | 36,833,928 | 43,992,712 | 8,095,232 | 1,039,584 | 1.194353 | 1.414129 |
+| Random 256 | auto / 1,048,576 B / 2.000 | reuse | reuse | 545,462,628 | 665,069,244 | 120,524,072 | 917,504 | 1.219276 | 1.440233 |
+| Random 256 | dag / 1,048,576 B / 2.000 | dag | dag | 545,462,628 | 545,462,628 | 1,046,968 | 1,046,968 | 1.000000 | 1.001919 |
+| Random 256 | Full / 545,462,628 B | full | — | 545,462,628 | 545,462,628 | 545,462,628 | 545,462,628 | 1.000000 | 2.000000 |
+| Random 64 | auto / 1,048,576 B / 2.000 | reuse | reuse | 126,967,976 | 156,551,756 | 31,956,668 | 1,017,580 | 1.233002 | 1.484693 |
+| Random 64 | dag / 1,048,576 B / 2.000 | dag | dag | 126,967,976 | 126,967,976 | 1,040,760 | 1,040,760 | 1.000000 | 1.008197 |
+| Random 64 | Full / 126,967,976 B | full | — | 126,967,976 | 126,967,976 | 126,967,976 | 126,967,976 | 1.000000 | 2.000000 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | reuse | 5,814,388 | 7,380,588 | 2,610,116 | 1,043,916 | 1.269366 | 1.718273 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | dag | dag | 5,814,388 | 5,814,388 | 969,100 | 969,100 | 1.000000 | 1.166673 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | full | — | 5,814,388 | 5,814,388 | 5,814,388 | 5,814,388 | 1.000000 | 2.000000 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 5,650,576 | 5,650,576 | 1,041,632 | 1,041,632 | 1.000000 | 1.184341 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | dag | dag | 5,650,576 | 5,650,576 | 941,776 | 941,776 | 1.000000 | 1.166669 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | full | — | 5,650,576 | 5,650,576 | 5,650,576 | 5,650,576 | 1.000000 | 2.000000 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | reuse | reuse | 5,617,308 | 6,940,524 | 2,369,444 | 1,046,228 | 1.235561 | 1.657372 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | dag | dag | 5,617,308 | 5,617,308 | 936,224 | 936,224 | 1.000000 | 1.166668 |
+| Random 64 seed 512 | Full / 5,617,308 B | full | — | 5,617,308 | 5,617,308 | 5,617,308 | 5,617,308 | 1.000000 | 2.000000 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Right shift 1048576 B | Full / 68,157,440 B | full | — | 67,108,864 | 67,108,864 | 68,157,440 | 68,157,440 | 1.000000 | 2.015625 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,048,320 | 1,048,320 | 1.000000 | 1.015621 |
+| Right shift 256 B | Full / 67,109,120 B | full | — | 67,108,864 | 67,108,864 | 67,109,120 | 67,109,120 | 1.000000 | 2.000004 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,864 | 67,108,864 | 1,044,480 | 1,044,480 | 1.000000 | 1.015564 |
+| Right shift 4096 B | Full / 67,112,960 B | full | — | 67,108,864 | 67,108,864 | 67,112,960 | 67,112,960 | 1.000000 | 2.000061 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Single cycle | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,216 | 16,777,216 | 1,048,324 | 1,048,324 | 1.000000 | 1.062485 |
+| Single cycle | dag / 1,048,576 B / 2.000 | dag | dag | 16,777,216 | 16,777,216 | 1,048,576 | 1,048,576 | 1.000000 | 1.062500 |
+| Single cycle | Full / 16,777,216 B | full | — | 16,777,216 | 16,777,216 | 16,777,216 | 16,777,216 | 1.000000 | 2.000000 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | rotate | — | 16,777,216 | 16,777,216 | 8,200 | 8,200 | 1.000000 | 1.000489 |
+| Skew swap | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 67,108,868 | 67,108,868 | 1,048,324 | 1,048,324 | 1.000000 | 1.015621 |
+| Skew swap | dag / 1,048,576 B / 2.000 | dag | dag | 67,108,868 | 67,108,868 | 1,032,448 | 1,032,448 | 1.000000 | 1.015385 |
+| Skew swap | Full / 67,108,868 B | full | — | 67,108,868 | 67,108,868 | 67,108,868 | 67,108,868 | 1.000000 | 2.000000 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | rotate | — | 67,108,868 | 67,108,868 | 32,788 | 32,788 | 1.000000 | 1.000489 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | dag / 1,048,576 B / 2.000 | dag | dag | 123,033,016 | 123,033,016 | 1,042,656 | 1,042,656 | 1.000000 | 1.008475 |
+| Three blocks | Full / 123,033,016 B | full | — | 123,033,016 | 123,033,016 | 123,033,016 | 123,033,016 | 1.000000 | 2.000000 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | reuse | reuse | 123,033,016 | 153,791,272 | 34,576,592 | 1,021,604 | 1.250000 | 1.531035 |
+
+</details>
+
+<details>
+<summary>Arc A770 movement commands</summary>
+
+| Layout | Profile / grant / WA limit | Logical transfers | Move cmds | Copy cmds | Copy regions | Dispatches | Barriers | Command bound | Chains | Waves |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | 12,362 | 2,244 | 309 | 309 | 1,935 | 2,001 | 2,244 | 1,931 | 0 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | 24,303,616 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 1024 | Full / 96,165,888 B | 1,024 | 1,024 | 1,024 | 1,673 | 0 | 3 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 656 | 190 | 190 | 466 | 507 | 656 | 464 | 0 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | 5,979,136 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | 256 | 256 | 256 | 406 | 0 | 3 | 0 | 0 | 0 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | 2,691 | 672 | 200 | 200 | 472 | 502 | 672 | 472 | 0 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | 5,825,536 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | 255 | 255 | 255 | 407 | 0 | 3 | 0 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 625 | 165 | 165 | 460 | 485 | 625 | 460 | 0 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | 5,983,232 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | 256 | 256 | 256 | 405 | 0 | 3 | 0 | 0 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 1,802 | 1,802 | 1,801 | 3,576 | 1 | 143 | 1,802 | 0 | 142 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | 1,018,334,528 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Capture-109 | Full / 4,684,786,160 B | 112 | 112 | 112 | 219 | 0 | 3 | 0 | 0 | 0 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | 3,132 | 3,132 | 3,132 | 5,986 | 0 | 75 | 3,132 | 0 | 74 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | 1,005,952,642 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Capture-254 | Full / 4,700,110,720 B | 258 | 258 | 258 | 434 | 0 | 3 | 0 | 0 | 0 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | 2,321 | 2,321 | 2,320 | 4,513 | 1 | 60 | 2,321 | 0 | 59 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | 1,007,136,168 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Capture-261 | Full / 4,710,796,288 B | 265 | 265 | 265 | 456 | 0 | 3 | 0 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 13 | 5 | 7 | 8 | 12 | 13 | 8 | 0 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | 4,456,447 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | Full / 16,777,212 B | 3 | 3 | 3 | 5 | 0 | 3 | 0 | 0 | 0 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | 4,196,352 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | 29 | 13 | 5 | 7 | 8 | 12 | 13 | 8 | 0 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | 39 | 20 | 6 | 9 | 14 | 21 | 20 | 12 | 0 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | 1 | 1 | 1 | 1 | 0 | 2 | 1 | 0 | 1 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | 4,194,304 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Disjoint copy | Full / 33,554,432 B | 3 | 3 | 3 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | 1 | 1 | 1 | 1 | 0 | 2 | 1 | 0 | 1 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | Full / 134,217,728 B | 3 | 3 | 3 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 0 | 0 | 0 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 192 | 64 | 0 | 0 | 64 | 65 | 64 | 64 | 0 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 201 | 67 | 0 | 0 | 67 | 68 | 67 | 67 | 0 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | 174 | 37 | 2 | 4 | 35 | 37 | 37 | 35 | 0 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | 24,417,579 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Fibonacci swap | Full / 96,631,268 B | 3 | 3 | 3 | 6 | 0 | 3 | 0 | 0 | 0 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | 24,169,619 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | 235 | 20 | 2 | 4 | 18 | 20 | 20 | 18 | 0 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | 174 | 37 | 2 | 4 | 35 | 37 | 37 | 35 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 3,883 | 216 | 218 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | Full / 148,443,804 B | 65 | 65 | 65 | 130 | 0 | 3 | 0 | 0 | 0 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 17,039,360 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 1048576 B | Full / 68,157,440 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 17,039,296 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 256 B | Full / 67,109,120 B | 2 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | 17,038,336 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 4096 B | Full / 67,112,960 B | 2 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 69 | 5 | 7 | 64 | 68 | 69 | 64 | 0 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | 33,814,545 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap | Full / 134,217,732 B | 3 | 3 | 3 | 5 | 0 | 3 | 0 | 0 | 0 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | 33,570,826 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 7,581 | 1,315 | 1,342 | 6,266 | 6,479 | 7,581 | 6,266 | 0 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 1024 | Full / 2,220,906,456 B | 1,025 | 1,025 | 1,025 | 2,052 | 0 | 3 | 0 | 0 | 0 |
+| Random 16 | auto / 1,048,576 B / 2.000 | 278 | 59 | 20 | 26 | 39 | 44 | 59 | 39 | 0 |
+| Random 16 | dag / 1,048,576 B / 2.000 | 9,464,275 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 16 | Full / 36,833,928 B | 16 | 16 | 16 | 32 | 0 | 3 | 0 | 0 | 0 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | 856 | 82 | 15 | 20 | 67 | 69 | 82 | 67 | 0 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | 278 | 59 | 20 | 26 | 39 | 44 | 59 | 39 | 0 |
+| Random 256 | auto / 1,048,576 B / 2.000 | 10,713 | 1,704 | 340 | 347 | 1,364 | 1,432 | 1,704 | 1,364 | 0 |
+| Random 256 | dag / 1,048,576 B / 2.000 | 136,627,399 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 256 | Full / 545,462,628 B | 255 | 255 | 255 | 510 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 | auto / 1,048,576 B / 2.000 | 1,538 | 306 | 79 | 86 | 227 | 239 | 306 | 227 | 0 |
+| Random 64 | dag / 1,048,576 B / 2.000 | 32,002,184 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 | Full / 126,967,976 B | 63 | 63 | 63 | 126 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | 583 | 185 | 79 | 85 | 106 | 117 | 185 | 106 | 0 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | 1,695,872 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | 65 | 65 | 65 | 103 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | 479 | 127 | 65 | 67 | 62 | 66 | 127 | 62 | 0 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | 1,648,088 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | 64 | 64 | 64 | 106 | 0 | 3 | 0 | 0 | 0 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 615 | 194 | 85 | 89 | 109 | 120 | 194 | 109 | 0 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 1,638,383 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 64 seed 512 | Full / 5,617,308 B | 65 | 65 | 65 | 102 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 17,039,360 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 1048576 B | Full / 68,157,440 B | 2 | 2 | 2 | 2 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 17,039,296 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 256 B | Full / 67,109,120 B | 2 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | 17,038,336 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 4096 B | Full / 67,112,960 B | 2 | 2 | 2 | 3 | 0 | 3 | 0 | 0 | 0 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Single cycle | auto / 1,048,576 B / 2.000 | 6 | 7 | 5 | 7 | 2 | 7 | 7 | 0 | 0 |
+| Single cycle | dag / 1,048,576 B / 2.000 | 4,456,448 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Single cycle | Full / 16,777,216 B | 3 | 3 | 3 | 4 | 0 | 3 | 0 | 0 | 0 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | 4,196,354 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Skew swap | auto / 1,048,576 B / 2.000 | 6 | 7 | 5 | 7 | 2 | 7 | 7 | 0 | 0 |
+| Skew swap | dag / 1,048,576 B / 2.000 | 17,035,329 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Skew swap | Full / 67,108,868 B | 3 | 3 | 3 | 4 | 0 | 3 | 0 | 0 | 0 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | 16,785,414 | 2 | 0 | 0 | 2 | 3 | 0 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | dag / 1,048,576 B / 2.000 | 31,018,918 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Three blocks | Full / 123,033,016 B | 3 | 3 | 3 | 6 | 0 | 3 | 0 | 0 | 0 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | 190 | 49 | 11 | 15 | 38 | 50 | 49 | 34 | 0 |
+
+</details>
+
+<details>
+<summary>Arc A770 schedule counters</summary>
+
+| Layout | Profile / grant / WA limit | Program calls | Blocked repeats | DAG workers | Metadata B |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | auto / 1,048,576 B / 2.000 | 12,362 | 0 | 0 | 0 |
+| Aligned 1024 | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 998,344 |
+| Aligned 1024 | Full / 96,165,888 B | 0 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | dag / 1,048,576 B / 2.000 | 0 | 0 | 261,120 | 245,176 |
+| Aligned 256 seed 20261226 | Full / 22,925,312 B | 0 | 0 | 0 | 0 |
+| Aligned 256 seed 20261227 | auto / 1,048,576 B / 2.000 | 2,691 | 0 | 0 | 0 |
+| Aligned 256 seed 20261227 | dag / 1,048,576 B / 2.000 | 0 | 0 | 254,976 | 233,080 |
+| Aligned 256 seed 20261227 | Full / 22,282,240 B | 0 | 0 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | dag / 1,048,576 B / 2.000 | 0 | 0 | 264,192 | 256,016 |
+| Aligned 256 seed 512 | Full / 22,892,544 B | 0 | 0 | 0 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-109 | dag / 1,048,576 B / 2.000 | 0 | 0 | 84,828,064 | 941,792 |
+| Capture-109 | Full / 4,684,786,160 B | 0 | 0 | 0 | 0 |
+| Capture-254 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-254 | dag / 1,048,576 B / 2.000 | 0 | 0 | 110,049,922 | 1,551,728 |
+| Capture-254 | Full / 4,700,110,720 B | 0 | 0 | 0 | 0 |
+| Capture-261 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-261 | dag / 1,048,576 B / 2.000 | 0 | 0 | 106,694,312 | 1,625,472 |
+| Capture-261 | Full / 4,710,796,288 B | 0 | 0 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Coprime rotation | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 664 |
+| Coprime rotation | Full / 16,777,212 B | 0 | 0 | 0 | 0 |
+| Coprime rotation | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Coprime rotation | snapshot / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Coprime rotation | reuse / 1,048,576 B / 2.000 | 39 | 7 | 0 | 0 |
+| Disjoint copy | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Disjoint copy | dag / 1,048,576 B / 2.000 | 0 | 0 | 4,194,304 | 312 |
+| Disjoint copy | Full / 33,554,432 B | 0 | 0 | 0 | 0 |
+| Disjoint copy | waves / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | Full / 134,217,728 B | 0 | 0 | 0 | 0 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 192 | 0 | 0 | 0 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 201 | 0 | 0 | 0 |
+| Fibonacci swap | auto / 1,048,576 B / 2.000 | 174 | 0 | 0 | 0 |
+| Fibonacci swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 259,762 | 6,296 |
+| Fibonacci swap | Full / 96,631,268 B | 0 | 0 | 0 | 0 |
+| Fibonacci swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Fibonacci swap | snapshot / 1,048,576 B / 2.000 | 235 | 0 | 0 | 0 |
+| Fibonacci swap | reuse / 1,048,576 B / 2.000 | 174 | 0 | 0 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | dag / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Gaps 64 | Full / 148,443,804 B | 0 | 0 | 0 | 0 |
+| Gaps 64 | waves / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 524,288 | 488 |
+| Left shift 1048576 B | Full / 68,157,440 B | 0 | 0 | 0 | 0 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Left shift 256 B | Full / 67,109,120 B | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Left shift 4096 B | Full / 67,112,960 B | 0 | 0 | 0 | 0 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 64 | 0 | 0 |
+| Near-equal swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 260,112 | 664 |
+| Near-equal swap | Full / 134,217,732 B | 0 | 0 | 0 | 0 |
+| Near-equal swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 0 | 0 | 0 |
+| Random 1024 | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Random 1024 | Full / 2,220,906,456 B | 0 | 0 | 0 | 0 |
+| Random 16 | auto / 1,048,576 B / 2.000 | 278 | 0 | 0 | 0 |
+| Random 16 | dag / 1,048,576 B / 2.000 | 0 | 0 | 255,793 | 59,016 |
+| Random 16 | Full / 36,833,928 B | 0 | 0 | 0 | 0 |
+| Random 16 | snapshot / 1,048,576 B / 2.000 | 856 | 0 | 0 | 0 |
+| Random 16 | reuse / 1,048,576 B / 2.000 | 278 | 0 | 0 | 0 |
+| Random 256 | auto / 1,048,576 B / 2.000 | 10,713 | 0 | 0 | 0 |
+| Random 256 | dag / 1,048,576 B / 2.000 | 0 | 0 | 261,742 | 1,142,408 |
+| Random 256 | Full / 545,462,628 B | 0 | 0 | 0 | 0 |
+| Random 64 | auto / 1,048,576 B / 2.000 | 1,538 | 2 | 0 | 0 |
+| Random 64 | dag / 1,048,576 B / 2.000 | 0 | 0 | 260,190 | 267,888 |
+| Random 64 | Full / 126,967,976 B | 0 | 0 | 0 | 0 |
+| Random 64 seed 20261226 | auto / 1,048,576 B / 2.000 | 583 | 0 | 0 | 0 |
+| Random 64 seed 20261226 | dag / 1,048,576 B / 2.000 | 0 | 0 | 242,275 | 196,136 |
+| Random 64 seed 20261226 | Full / 5,814,388 B | 0 | 0 | 0 | 0 |
+| Random 64 seed 20261227 | auto / 1,048,576 B / 2.000 | 479 | 0 | 0 | 0 |
+| Random 64 seed 20261227 | dag / 1,048,576 B / 2.000 | 0 | 0 | 235,444 | 203,352 |
+| Random 64 seed 20261227 | Full / 5,650,576 B | 0 | 0 | 0 | 0 |
+| Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 615 | 0 | 0 | 0 |
+| Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 0 | 0 | 234,056 | 201,928 |
+| Random 64 seed 512 | Full / 5,617,308 B | 0 | 0 | 0 | 0 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 524,288 | 488 |
+| Right shift 1048576 B | Full / 68,157,440 B | 0 | 0 | 0 | 0 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Right shift 256 B | Full / 67,109,120 B | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Right shift 4096 B | Full / 67,112,960 B | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | waves / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Single cycle | auto / 1,048,576 B / 2.000 | 6 | 0 | 0 | 0 |
+| Single cycle | dag / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 488 |
+| Single cycle | Full / 16,777,216 B | 0 | 0 | 0 | 0 |
+| Single cycle | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Skew swap | auto / 1,048,576 B / 2.000 | 6 | 0 | 0 | 0 |
+| Skew swap | dag / 1,048,576 B / 2.000 | 0 | 0 | 258,112 | 488 |
+| Skew swap | Full / 67,108,868 B | 0 | 0 | 0 | 0 |
+| Skew swap | rotate / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | dag / 1,048,576 B / 2.000 | 0 | 0 | 260,664 | 840 |
+| Three blocks | Full / 123,033,016 B | 0 | 0 | 0 | 0 |
+| Three blocks | snapshot / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | reuse / 1,048,576 B / 2.000 | 190 | 3 | 0 | 0 |
+
+</details>
+
+### Scratch and WA controls
+
+| GPU | Layout | Requested profiles | Status | Detail |
+| --- | --- | --- | --- | --- |
+| RTX 5060 Ti | Near-equal swap | auto:4096:1000 | device lost | NVIDIA GeForce RTX 5060 Ti / NVIDIA 595.112.07 / Vulkan 1.4.329 / timestamp bits 64 vk::Device::waitForFences: ErrorDeviceLost |
+| RTX 5060 Ti | Near-equal swap | auto:0:1000 | device lost | NVIDIA GeForce RTX 5060 Ti / NVIDIA 595.112.07 / Vulkan 1.4.329 / timestamp bits 64 vk::Device::waitForFences: ErrorDeviceLost |
+| RTX 5060 Ti | Three blocks | auto:4096:1000 | device lost | NVIDIA GeForce RTX 5060 Ti / NVIDIA 595.112.07 / Vulkan 1.4.329 / timestamp bits 64 vk::Device::waitForFences: ErrorDeviceLost |
+| RTX 5060 Ti | Three blocks | auto:0:1000 | device lost | NVIDIA GeForce RTX 5060 Ti / NVIDIA 595.112.07 / Vulkan 1.4.329 / timestamp bits 64 vk::Device::waitForFences: ErrorDeviceLost |
+| Arc A770 | Near-equal swap | auto:4096:1000 | device lost | Intel(R) Arc(tm) A770 Graphics (DG2) / Intel open-source Mesa driver Mesa 26.2.4-1ubuntu1~26.04.1 / Vulkan 1.4.354 / timestamp bits 36 vk::Device::waitForFences: ErrorDeviceLost |
+| Arc A770 | Near-equal swap | auto:0:1000 | device lost | Intel(R) Arc(tm) A770 Graphics (DG2) / Intel open-source Mesa driver Mesa 26.2.4-1ubuntu1~26.04.1 / Vulkan 1.4.354 / timestamp bits 36 vk::Device::waitForFences: ErrorDeviceLost |
+| Arc A770 | Coprime rotation | auto:0:1000 | device lost | Intel(R) Arc(tm) A770 Graphics (DG2) / Intel open-source Mesa driver Mesa 26.2.4-1ubuntu1~26.04.1 / Vulkan 1.4.354 / timestamp bits 36 vk::Device::waitForFences: ErrorDeviceLost |
+| Arc A770 | Coprime rotation | auto:4096:1000 | device lost | Intel(R) Arc(tm) A770 Graphics (DG2) / Intel open-source Mesa driver Mesa 26.2.4-1ubuntu1~26.04.1 / Vulkan 1.4.354 / timestamp bits 36 vk::Device::waitForFences: ErrorDeviceLost |
+| Arc A770 | Three blocks | auto:4096:1000 | device lost | Intel(R) Arc(tm) A770 Graphics (DG2) / Intel open-source Mesa driver Mesa 26.2.4-1ubuntu1~26.04.1 / Vulkan 1.4.354 / timestamp bits 36 vk::Device::waitForFences: ErrorDeviceLost |
+| Arc A770 | Three blocks | auto:0:1000 | device lost | Intel(R) Arc(tm) A770 Graphics (DG2) / Intel open-source Mesa driver Mesa 26.2.4-1ubuntu1~26.04.1 / Vulkan 1.4.354 / timestamp bits 36 vk::Device::waitForFences: ErrorDeviceLost |
+
+<details>
+<summary>RTX 5060 Ti timings (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Route | Trials | Plan med. | Schedule med. | Record med. | GPU first | GPU med. | GPU min–max | Total first | Total med. | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | dag | 3 | 0.092 | 0.043 | 0.462 | 6.907 | 6.951 | 6.944–6.968 | 116.947 | 7.604 | 7.500–7.637 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | dag | 3 | 0.108 | 0.044 | 0.447 | 6.902 | 6.968 | 6.967–6.968 | 116.924 | 7.611 | 7.601–7.646 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | snapshot | 3 | 0.110 | 1.049 | 0.692 | 1.230 | 1.227 | 1.226–1.228 | 20.922 | 3.137 | 2.999–3.176 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | reuse | 3 | 0.109 | 0.730 | 0.723 | 1.010 | 1.010 | 1.009–1.012 | 20.405 | 2.630 | 2.536–2.659 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.095 | 0.679 | 0.817 | 0.923 | 0.927 | 0.920–0.931 | 20.042 | 2.571 | 2.498–2.594 |
+| Coprime rotation | auto / 0 B / 1.000 | dag | 3 | 0.008 | 0.002 | 0.366 | 2,536.847 | 2,540.722 | 2,536.808–2,546.318 | 2,646.513 | 2,541.501 | 2,537.311–2,546.844 |
+| Coprime rotation | auto / 4,096 B / 1.000 | dag | 3 | 0.007 | 0.002 | 0.351 | 2,546.186 | 2,546.369 | 2,546.116–2,546.372 | 2,656.156 | 2,547.036 | 2,546.867–2,547.125 |
+| Coprime rotation | auto / 4,096 B / 2.000 | snapshot | 3 | 0.005 | 0.142 | 2.632 | 2.808 | 2.795 | 2.794–2.799 | 24.911 | 5.654 | 5.629–5.868 |
+| Coprime rotation | auto / 65,536 B / 1.250 | dag | 3 | 0.008 | 0.015 | 0.350 | 1.774 | 1.771 | 1.769–1.775 | 111.471 | 2.191 | 2.127–2.195 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.016 | 0.230 | 0.079 | 0.079 | 0.078–0.080 | 16.881 | 0.372 | 0.358–0.407 |
+| Equal swap | auto / 0 B / 1.000 | dag | 3 | 0.007 | 0.001 | 0.387 | 0.896 | 0.893 | 0.886–0.913 | 25.834 | 1.326 | 1.321–1.333 |
+| Equal swap | auto / 4,096 B / 1.000 | dag | 3 | 0.007 | 0.002 | 0.396 | 0.871 | 0.882 | 0.876–0.885 | 25.286 | 1.328 | 1.325–1.356 |
+| Equal swap | auto / 4,096 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.386 | 0.874 | 0.886 | 0.885–0.942 | 25.445 | 1.326 | 1.320–1.381 |
+| Equal swap | auto / 65,536 B / 1.250 | dag | 3 | 0.007 | 0.001 | 0.389 | 0.873 | 0.892 | 0.889–0.898 | 25.904 | 1.333 | 1.332–1.367 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.389 | 0.883 | 0.888 | 0.886–0.890 | 25.313 | 1.331 | 1.330–1.338 |
+| Gaps 64 | auto / 0 B / 1.000 | dag | 3 | 0.146 | 5.971 | 0.809 | 162.864 | 162.836 | 162.814–162.988 | 279.623 | 170.184 | 170.015–170.301 |
+| Gaps 64 | auto / 4,096 B / 1.000 | dag | 3 | 0.149 | 5.990 | 1.015 | 163.329 | 162.915 | 162.807–163.054 | 289.698 | 170.287 | 169.904–170.699 |
+| Gaps 64 | auto / 4,096 B / 2.000 | dag | 3 | 0.150 | 6.796 | 0.715 | 162.099 | 161.924 | 161.846–162.100 | 279.703 | 169.692 | 169.633–170.193 |
+| Gaps 64 | auto / 65,536 B / 1.250 | dag | 3 | 0.146 | 6.631 | 0.745 | 145.198 | 145.395 | 145.391–145.409 | 263.167 | 153.529 | 153.289–154.211 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.139 | 7.467 | 4.766 | 19.684 | 19.668 | 19.658–19.673 | 55.425 | 32.129 | 32.109–33.000 |
+| Left shift 4096 B | auto / 0 B / 1.000 | waves | 3 | 0.007 | 0.004 | 0.228 | 5.246 | 5.256 | 5.242–5.259 | 43.389 | 5.539 | 5.523–5.541 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | waves | 3 | 0.008 | 0.004 | 0.234 | 5.256 | 5.263 | 5.245–5.268 | 43.863 | 5.554 | 5.532–5.568 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.232 | 10.346 | 10.375 | 10.345–10.384 | 48.341 | 10.654 | 10.627–10.709 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | waves | 3 | 0.007 | 0.004 | 0.225 | 1.258 | 1.256 | 1.256–1.260 | 39.269 | 1.533 | 1.531–1.537 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.225 | 0.321 | 0.325 | 0.324–0.327 | 38.406 | 0.598 | 0.598–0.601 |
+| Near-equal swap | auto / 4,096 B / 2.000 | dag | 3 | 0.007 | 1.083 | 0.405 | 54.123 | 54.102 | 54.012–54.311 | 166.387 | 55.732 | 55.629–56.088 |
+| Near-equal swap | auto / 65,536 B / 1.250 | dag | 3 | 0.008 | 0.019 | 0.406 | 28.015 | 28.069 | 28.056–28.113 | 138.460 | 28.566 | 28.542–28.673 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.008 | 0.024 | 0.309 | 0.722 | 0.719 | 0.719–0.720 | 18.531 | 1.102 | 1.101–1.117 |
+| Near-equal swap, small | auto / 0 B / 1.000 | dag | 3 | 0.007 | 0.002 | 0.335 | 40.059 | 40.059 | 40.058–40.062 | 149.807 | 40.531 | 40.523–40.789 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | dag | 3 | 0.006 | 0.002 | 0.311 | 40.060 | 40.057 | 40.057–40.061 | 149.375 | 40.493 | 40.478–40.574 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | snapshot | 3 | 0.002 | 0.010 | 0.250 | 0.058 | 0.059 | 0.058–0.059 | 16.895 | 0.366 | 0.359–0.370 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | dag | 3 | 0.002 | 0.005 | 0.299 | 0.048 | 0.049 | 0.048–0.049 | 110.264 | 0.403 | 0.398–0.403 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.002 | 0.002 | 0.218 | 0.013 | 0.013 | 0.013–0.014 | 0.298 | 0.278 | 0.276–0.278 |
+| Right shift 4096 B | auto / 0 B / 1.000 | waves | 3 | 0.007 | 0.004 | 0.239 | 3.851 | 3.802 | 3.800–3.812 | 42.277 | 4.104 | 4.090–4.108 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | waves | 3 | 0.007 | 0.004 | 0.234 | 3.814 | 3.802 | 3.796–3.804 | 41.821 | 4.087 | 4.079–4.090 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.231 | 10.265 | 10.257 | 10.218–10.275 | 48.571 | 10.533 | 10.500–10.560 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | waves | 3 | 0.008 | 0.004 | 0.226 | 1.244 | 1.237 | 1.237–1.238 | 39.302 | 1.515 | 1.511–1.519 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.226 | 0.322 | 0.325 | 0.322–0.326 | 38.500 | 0.598 | 0.597–0.599 |
+| Three blocks | auto / 4,096 B / 1.000 | dag | 2 | 0.009 | 0.002 | 0.445 | 6,188.002 | 6,187.631 | 6,187.460–6,187.801 | 6,298.118 | 6,188.620 | 6,188.384–6,188.855 |
+| Three blocks | auto / 4,096 B / 2.000 | snapshot | 3 | 0.009 | 0.934 | 3.632 | 13.677 | 13.651 | 13.642–13.652 | 40.038 | 18.316 | 18.241–18.332 |
+| Three blocks | auto / 65,536 B / 1.250 | snapshot | 3 | 0.009 | 0.078 | 0.477 | 1.146 | 1.143 | 1.141–1.144 | 19.239 | 1.760 | 1.756–1.763 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.027 | 0.291 | 0.728 | 0.736 | 0.734–0.736 | 18.432 | 1.111 | 1.109–1.135 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti host timing ranges (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Plan first | Plan min–max | Schedule first | Schedule min–max | Record first | Record min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | 0.240 | 0.081–0.105 | 0.037 | 0.042–0.044 | 109.674 | 0.384–0.465 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | 0.238 | 0.090–0.125 | 0.037 | 0.044–0.045 | 109.651 | 0.446–0.455 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | 0.227 | 0.078–0.143 | 1.825 | 1.005–1.054 | 17.567 | 0.635–0.697 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | 0.220 | 0.081–0.112 | 1.156 | 0.718–0.754 | 17.952 | 0.669–0.723 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 0.242 | 0.086–0.108 | 1.086 | 0.659–0.682 | 17.708 | 0.764–0.819 |
+| Coprime rotation | auto / 0 B / 1.000 | 0.014 | 0.007–0.008 | 0.002 | 0.002–0.002 | 109.416 | 0.361–0.382 |
+| Coprime rotation | auto / 4,096 B / 1.000 | 0.017 | 0.007–0.007 | 0.002 | 0.002–0.002 | 109.782 | 0.347–0.352 |
+| Coprime rotation | auto / 4,096 B / 2.000 | 0.014 | 0.003–0.008 | 0.275 | 0.140–0.148 | 21.703 | 2.604–2.832 |
+| Coprime rotation | auto / 65,536 B / 1.250 | 0.006 | 0.003–0.016 | 0.014 | 0.010–0.016 | 109.597 | 0.305–0.351 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 0.008 | 0.003–0.008 | 0.014 | 0.012–0.018 | 16.706 | 0.225–0.264 |
+| Equal swap | auto / 0 B / 1.000 | 0.018 | 0.007–0.007 | 0.001 | 0.001–0.002 | 24.835 | 0.354–0.388 |
+| Equal swap | auto / 4,096 B / 1.000 | 0.023 | 0.007–0.008 | 0.001 | 0.001–0.002 | 24.306 | 0.389–0.419 |
+| Equal swap | auto / 4,096 B / 2.000 | 0.007 | 0.007–0.008 | 0.001 | 0.001–0.002 | 24.488 | 0.383–0.387 |
+| Equal swap | auto / 65,536 B / 1.250 | 0.006 | 0.007–0.008 | 0.001 | 0.001–0.001 | 24.935 | 0.388–0.415 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.001–0.002 | 24.337 | 0.388–0.399 |
+| Gaps 64 | auto / 0 B / 1.000 | 0.717 | 0.142–0.259 | 6.058 | 5.966–5.990 | 109.850 | 0.665–0.918 |
+| Gaps 64 | auto / 4,096 B / 1.000 | 0.679 | 0.143–0.261 | 12.635 | 5.979–6.004 | 112.897 | 0.710–1.204 |
+| Gaps 64 | auto / 4,096 B / 2.000 | 0.759 | 0.147–0.267 | 7.903 | 6.785–7.029 | 108.783 | 0.701–0.720 |
+| Gaps 64 | auto / 65,536 B / 1.250 | 0.704 | 0.143–0.256 | 7.439 | 6.616–6.728 | 109.702 | 0.726–1.632 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 0.705 | 0.135–0.353 | 9.045 | 7.454–8.058 | 25.874 | 4.735–4.829 |
+| Left shift 4096 B | auto / 0 B / 1.000 | 0.014 | 0.007–0.008 | 0.004 | 0.004–0.004 | 38.050 | 0.224–0.229 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | 0.019 | 0.007–0.009 | 0.004 | 0.004–0.004 | 38.506 | 0.232–0.249 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | 0.008 | 0.007–0.007 | 0.004 | 0.004–0.004 | 37.896 | 0.230–0.276 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | 0.008 | 0.007–0.008 | 0.005 | 0.004–0.005 | 37.919 | 0.225–0.227 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.015 | 0.007–0.008 | 0.004 | 0.004–0.004 | 37.990 | 0.222–0.228 |
+| Near-equal swap | auto / 4,096 B / 2.000 | 0.020 | 0.007–0.008 | 2.429 | 1.078–1.257 | 109.656 | 0.387–0.409 |
+| Near-equal swap | auto / 65,536 B / 1.250 | 0.008 | 0.007–0.008 | 0.027 | 0.019–0.019 | 110.249 | 0.395–0.406 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.020 | 0.023–0.025 | 17.703 | 0.309–0.324 |
+| Near-equal swap, small | auto / 0 B / 1.000 | 0.007 | 0.007–0.007 | 0.002 | 0.001–0.002 | 109.584 | 0.335–0.336 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | 0.006 | 0.006–0.007 | 0.002 | 0.002–0.002 | 109.112 | 0.311–0.312 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | 0.014 | 0.002–0.006 | 0.016 | 0.010–0.014 | 16.732 | 0.248–0.252 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | 0.006 | 0.002–0.006 | 0.008 | 0.004–0.008 | 110.128 | 0.297–0.301 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | 0.011 | 0.002–0.002 | 0.005 | 0.002–0.002 | 0.231 | 0.216–0.219 |
+| Right shift 4096 B | auto / 0 B / 1.000 | 0.013 | 0.007–0.019 | 0.004 | 0.003–0.004 | 38.336 | 0.225–0.250 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | 0.021 | 0.007–0.007 | 0.004 | 0.003–0.004 | 37.904 | 0.233–0.234 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | 0.016 | 0.007–0.007 | 0.004 | 0.004–0.004 | 38.218 | 0.228–0.233 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 37.973 | 0.224–0.233 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.006 | 0.007–0.007 | 0.004 | 0.003–0.004 | 38.092 | 0.225–0.227 |
+| Three blocks | auto / 4,096 B / 1.000 | 0.024 | 0.009–0.009 | 0.003 | 0.002–0.002 | 109.939 | 0.444–0.446 |
+| Three blocks | auto / 4,096 B / 2.000 | 0.008 | 0.009–0.009 | 1.610 | 0.922–0.937 | 24.628 | 3.550–3.643 |
+| Three blocks | auto / 65,536 B / 1.250 | 0.009 | 0.009–0.009 | 0.085 | 0.078–0.079 | 17.918 | 0.473–0.481 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 0.008 | 0.008–0.009 | 0.034 | 0.026–0.034 | 17.592 | 0.289–0.319 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti traffic and scratch</summary>
+
+| Layout | Profile / grant / WA limit | Route | Reason / fallback | Moved B | Managed B | Scratch writes B | Peak scratch B | Managed WA | Total WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | dag | closed_only | 22,892,544 | 22,892,544 | 0 | 0 | 1.000000 | 1.000000 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | dag | closed_only | 22,892,544 | 22,892,544 | 0 | 0 | 1.000000 | 1.000000 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | snapshot | snapshot | 22,892,544 | 22,892,544 | 36,864 | 4,096 | 1.000000 | 1.001610 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | reuse | reuse | 22,892,544 | 25,120,768 | 2,322,432 | 59,948 | 1.097334 | 1.198783 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,892,544 | 28,733,440 | 6,909,952 | 1,040,384 | 1.255144 | 1.556987 |
+| Coprime rotation | auto / 0 B / 1.000 | dag | closed_only | 16,777,212 | 16,777,212 | 0 | 0 | 1.000000 | 1.000000 |
+| Coprime rotation | auto / 4,096 B / 1.000 | dag | closed_only | 16,777,212 | 16,777,212 | 0 | 0 | 1.000000 | 1.000000 |
+| Coprime rotation | auto / 4,096 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,604 | 4,096 | 1.000000 | 1.500000 |
+| Coprime rotation | auto / 65,536 B / 1.250 | dag | program_write_limit | 16,777,212 | 16,777,212 | 65,536 | 65,536 | 1.000000 | 1.003906 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Equal swap | auto / 0 B / 1.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 4,096 B / 1.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 4,096 B / 2.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 65,536 B / 1.250 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Gaps 64 | auto / 0 B / 1.000 | dag | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 0 | 0 | 1.000000 | 1.000000 |
+| Gaps 64 | auto / 4,096 B / 1.000 | dag | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 0 | 0 | 1.000000 | 1.000000 |
+| Gaps 64 | auto / 4,096 B / 2.000 | dag | program_transfer_limit | 146,407,780 | 146,407,780 | 4,072 | 4,072 | 1.000000 | 1.000028 |
+| Gaps 64 | auto / 65,536 B / 1.250 | dag | program_transfer_limit | 146,407,780 | 146,407,780 | 64,776 | 64,776 | 1.000000 | 1.000442 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Left shift 4096 B | auto / 0 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 4,096 | 4,096 | 1.000000 | 1.000061 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 65,536 | 65,536 | 1.000000 | 1.000977 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Near-equal swap | auto / 4,096 B / 2.000 | dag | program_command_limit | 134,217,732 | 134,217,732 | 4,096 | 4,096 | 1.000000 | 1.000031 |
+| Near-equal swap | auto / 65,536 B / 1.250 | dag | program_write_limit | 134,217,732 | 134,217,732 | 65,508 | 65,508 | 1.000000 | 1.000488 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,732 | 134,217,732 | 67,108,868 | 1,048,576 | 1.000000 | 1.500000 |
+| Near-equal swap, small | auto / 0 B / 1.000 | dag | closed_only | 262,148 | 262,148 | 0 | 0 | 1.000000 | 1.000000 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | dag | closed_only | 262,148 | 262,148 | 0 | 0 | 1.000000 | 1.000000 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | snapshot | snapshot | 262,148 | 262,148 | 131,072 | 4,096 | 1.000000 | 1.499992 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | dag | program_write_limit | 262,148 | 262,148 | 52,432 | 52,432 | 1.000000 | 1.200009 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 262,148 | 262,148 | 262,148 | 262,148 | 1.000000 | 2.000000 |
+| Right shift 4096 B | auto / 0 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 4,096 | 4,096 | 1.000000 | 1.000061 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 65,536 | 65,536 | 1.000000 | 1.000977 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Three blocks | auto / 4,096 B / 1.000 | dag | closed_only | 123,033,016 | 123,033,016 | 0 | 0 | 1.000000 | 1.000000 |
+| Three blocks | auto / 4,096 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 4,096 | 1.000000 | 1.090909 |
+| Three blocks | auto / 65,536 B / 1.250 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 65,536 | 1.000000 | 1.090909 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti movement commands</summary>
+
+| Layout | Profile / grant / WA limit | Logical transfers | Move cmds | Copy cmds | Copy regions | Dispatches | Barriers | Command bound | Chains | Waves |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | 5,723,136 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | 5,723,136 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | 5,598 | 401 | 0 | 0 | 401 | 402 | 401 | 401 | 0 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | 3,991 | 419 | 20 | 34 | 399 | 420 | 433 | 399 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 484 | 24 | 165 | 460 | 485 | 625 | 460 | 0 |
+| Coprime rotation | auto / 0 B / 1.000 | 4,194,303 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Coprime rotation | auto / 4,096 B / 1.000 | 4,194,303 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Coprime rotation | auto / 4,096 B / 2.000 | 6,154 | 2,052 | 2 | 3 | 2,050 | 2,053 | 2,053 | 2,050 | 0 |
+| Coprime rotation | auto / 65,536 B / 1.250 | 4,210,687 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 11 | 3 | 5 | 8 | 12 | 13 | 8 | 0 |
+| Equal swap | auto / 0 B / 1.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 4,096 B / 1.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 4,096 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 65,536 B / 1.250 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Gaps 64 | auto / 0 B / 1.000 | 36,601,945 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Gaps 64 | auto / 4,096 B / 1.000 | 36,601,945 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Gaps 64 | auto / 4,096 B / 2.000 | 36,602,963 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | auto / 65,536 B / 1.250 | 36,618,139 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 3,696 | 29 | 216 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Left shift 4096 B | auto / 0 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Near-equal swap | auto / 4,096 B / 2.000 | 33,555,457 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap | auto / 65,536 B / 1.250 | 33,570,810 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 67 | 3 | 5 | 64 | 68 | 69 | 64 | 0 |
+| Near-equal swap, small | auto / 0 B / 1.000 | 65,537 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | 65,537 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | 103 | 38 | 4 | 5 | 34 | 39 | 39 | 34 | 0 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | 78,645 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | 4 | 2 | 2 | 4 | 0 | 3 | 4 | 0 | 0 |
+| Right shift 4096 B | auto / 0 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Three blocks | auto / 4,096 B / 1.000 | 30,758,254 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Three blocks | auto / 4,096 B / 2.000 | 32,861 | 2,742 | 3 | 4 | 2,739 | 2,743 | 2,743 | 2,739 | 0 |
+| Three blocks | auto / 65,536 B / 1.250 | 2,069 | 176 | 3 | 4 | 173 | 177 | 177 | 173 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti schedule counters</summary>
+
+| Layout | Profile / grant / WA limit | Program calls | Blocked repeats | DAG workers | Metadata B |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | 0 | 0 | 9,216 | 256,016 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | 0 | 0 | 9,216 | 256,016 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | 5,598 | 0 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | 3,991 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 1 | 0 | 0 |
+| Coprime rotation | auto / 0 B / 1.000 | 0 | 0 | 1 | 664 |
+| Coprime rotation | auto / 4,096 B / 1.000 | 0 | 0 | 1 | 664 |
+| Coprime rotation | auto / 4,096 B / 2.000 | 6,154 | 2,049 | 0 | 0 |
+| Coprime rotation | auto / 65,536 B / 1.250 | 0 | 0 | 16,384 | 664 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Equal swap | auto / 0 B / 1.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 4,096 B / 1.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 4,096 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 65,536 B / 1.250 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Gaps 64 | auto / 0 B / 1.000 | 0 | 0 | 499,975 | 740,232 |
+| Gaps 64 | auto / 4,096 B / 1.000 | 0 | 0 | 499,975 | 740,232 |
+| Gaps 64 | auto / 4,096 B / 2.000 | 0 | 0 | 500,993 | 740,232 |
+| Gaps 64 | auto / 65,536 B / 1.250 | 0 | 0 | 516,169 | 740,232 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 0 B / 1.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Near-equal swap | auto / 4,096 B / 2.000 | 0 | 0 | 1,024 | 664 |
+| Near-equal swap | auto / 65,536 B / 1.250 | 0 | 0 | 16,377 | 664 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 64 | 0 | 0 |
+| Near-equal swap, small | auto / 0 B / 1.000 | 0 | 0 | 1 | 664 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | 0 | 0 | 1 | 664 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | 103 | 32 | 0 | 0 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | 0 | 0 | 13,108 | 664 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | 4 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 0 B / 1.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Three blocks | auto / 4,096 B / 1.000 | 0 | 0 | 2 | 840 |
+| Three blocks | auto / 4,096 B / 2.000 | 32,861 | 2,736 | 0 | 0 |
+| Three blocks | auto / 65,536 B / 1.250 | 2,069 | 170 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+
+</details>
+
+<details>
+<summary>Arc A770 timings (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Route | Trials | Plan med. | Schedule med. | Record med. | GPU first | GPU med. | GPU min–max | Total first | Total med. | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | dag | 3 | 0.093 | 0.038 | 0.226 | 37.171 | 30.840 | 28.765–33.426 | 39.641 | 31.649 | 29.560–34.517 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | dag | 3 | 0.095 | 0.038 | 0.205 | 49.280 | 22.994 | 22.986–23.011 | 51.866 | 23.835 | 23.785–24.829 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | snapshot | 3 | 0.090 | 1.074 | 0.217 | 4.510 | 4.551 | 4.529–4.565 | 7.963 | 6.213 | 6.121–6.282 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | reuse | 3 | 0.092 | 0.720 | 0.235 | 5.502 | 5.512 | 5.500–5.553 | 8.491 | 6.966 | 6.880–7.058 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.089 | 0.660 | 0.384 | 2.823 | 2.825 | 2.822–2.828 | 5.771 | 4.268 | 4.194–4.330 |
+| Coprime rotation | auto / 4,096 B / 2.000 | snapshot | 3 | 0.005 | 0.142 | 0.656 | 8.176 | 8.174 | 8.173–8.196 | 11.070 | 9.285 | 9.267–9.288 |
+| Coprime rotation | auto / 65,536 B / 1.250 | dag | 3 | 0.006 | 0.014 | 0.052 | 6.041 | 6.040 | 6.027–6.042 | 7.840 | 6.464 | 6.446–6.500 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.006 | 0.012 | 0.037 | 0.396 | 0.392 | 0.389–0.392 | 0.974 | 0.762 | 0.756–0.793 |
+| Equal swap | auto / 0 B / 1.000 | dag | 3 | 0.008 | 0.002 | 0.089 | 3.578 | 3.579 | 3.579–3.580 | 4.218 | 4.069 | 4.067–4.090 |
+| Equal swap | auto / 4,096 B / 1.000 | dag | 3 | 0.007 | 0.001 | 0.087 | 3.579 | 3.580 | 3.580–3.691 | 4.271 | 4.093 | 4.073–4.408 |
+| Equal swap | auto / 4,096 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.091 | 3.580 | 3.579 | 3.579–3.718 | 4.234 | 4.085 | 4.063–4.277 |
+| Equal swap | auto / 65,536 B / 1.250 | dag | 3 | 0.007 | 0.002 | 0.089 | 3.803 | 3.580 | 3.579–3.580 | 4.508 | 4.075 | 4.061–4.092 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.089 | 3.579 | 3.579 | 3.579–3.579 | 4.289 | 4.107 | 4.087–4.122 |
+| Gaps 64 | auto / 0 B / 1.000 | dag | 3 | 0.139 | 5.923 | 0.471 | 126.506 | 98.952 | 97.393–102.918 | 136.019 | 106.890 | 104.617–110.230 |
+| Gaps 64 | auto / 4,096 B / 1.000 | dag | 3 | 0.137 | 6.028 | 0.482 | 107.991 | 97.161 | 96.965–100.131 | 117.017 | 104.803 | 104.596–107.533 |
+| Gaps 64 | auto / 4,096 B / 2.000 | dag | 3 | 0.139 | 6.757 | 0.448 | 126.893 | 103.426 | 100.857–103.975 | 137.248 | 111.176 | 109.203–111.754 |
+| Gaps 64 | auto / 65,536 B / 1.250 | dag | 3 | 0.157 | 6.683 | 0.445 | 104.090 | 97.246 | 95.555–102.862 | 113.843 | 105.438 | 103.418–110.854 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.515 | 8.692 | 1.671 | 41.625 | 44.223 | 42.916–47.157 | 55.166 | 55.537 | 54.172–58.727 |
+| Left shift 4096 B | auto / 0 B / 1.000 | waves | 3 | 0.007 | 0.004 | 0.044 | 14.338 | 14.987 | 14.968–14.992 | 15.022 | 15.386 | 15.382–15.410 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | waves | 3 | 0.007 | 0.004 | 0.043 | 16.518 | 15.042 | 15.008–15.689 | 17.163 | 15.438 | 15.428–16.107 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.043 | 62.830 | 40.485 | 40.484–40.488 | 63.818 | 40.924 | 40.905–41.201 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | waves | 3 | 0.007 | 0.004 | 0.044 | 10.533 | 10.529 | 10.526–10.531 | 11.181 | 10.938 | 10.936–10.950 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.044 | 0.906 | 1.074 | 1.073–1.259 | 1.473 | 1.433 | 1.419–1.618 |
+| Near-equal swap | auto / 4,096 B / 2.000 | dag | 3 | 0.008 | 1.066 | 0.090 | 188.114 | 179.351 | 172.736–181.419 | 192.471 | 181.498 | 174.602–184.147 |
+| Near-equal swap | auto / 65,536 B / 1.250 | dag | 3 | 0.008 | 0.017 | 0.092 | 61.160 | 37.884 | 35.617–38.014 | 63.466 | 38.431 | 36.168–38.858 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.008 | 0.021 | 0.112 | 1.785 | 2.274 | 1.995–2.607 | 2.688 | 2.793 | 2.428–3.074 |
+| Near-equal swap, small | auto / 0 B / 1.000 | dag | 3 | 0.007 | 0.002 | 0.073 | 466.059 | 448.869 | 436.399–457.103 | 467.872 | 449.562 | 437.037–457.605 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | dag | 3 | 0.007 | 0.002 | 0.051 | 488.278 | 448.869 | 436.401–457.107 | 490.437 | 449.605 | 436.970–457.688 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | snapshot | 3 | 0.002 | 0.010 | 0.042 | 0.278 | 0.276 | 0.276–0.276 | 0.667 | 0.648 | 0.534–0.654 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | dag | 3 | 0.002 | 0.004 | 0.034 | 0.285 | 0.248 | 0.247–0.250 | 1.721 | 0.497 | 0.478–0.589 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.002 | 0.002 | 0.021 | 0.055 | 0.055 | 0.055–0.055 | 0.248 | 0.224 | 0.218–0.225 |
+| Right shift 4096 B | auto / 0 B / 1.000 | waves | 3 | 0.007 | 0.004 | 0.045 | 8.896 | 9.193 | 9.191–9.193 | 9.462 | 9.538 | 9.532–9.540 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | waves | 3 | 0.008 | 0.004 | 0.044 | 12.435 | 12.457 | 12.443–13.796 | 13.040 | 12.831 | 12.810–14.187 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.043 | 57.425 | 40.492 | 40.485–40.496 | 58.384 | 41.134 | 40.925–41.135 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | waves | 3 | 0.007 | 0.004 | 0.044 | 10.025 | 10.276 | 10.249–10.328 | 10.754 | 10.705 | 10.668–10.757 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.047 | 0.869 | 0.962 | 0.870–0.982 | 1.461 | 1.312 | 1.213–1.387 |
+| Three blocks | auto / 4,096 B / 2.000 | snapshot | 3 | 0.008 | 0.894 | 1.034 | 38.839 | 39.077 | 39.063–39.085 | 44.533 | 41.714 | 41.452–41.834 |
+| Three blocks | auto / 65,536 B / 1.250 | snapshot | 3 | 0.008 | 0.077 | 0.161 | 2.166 | 3.004 | 2.522–3.267 | 3.409 | 3.591 | 3.086–3.860 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.008 | 0.025 | 0.062 | 1.454 | 1.731 | 1.557–2.008 | 2.029 | 2.139 | 1.964–2.442 |
+
+</details>
+
+<details>
+<summary>Arc A770 host timing ranges (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Plan first | Plan min–max | Schedule first | Schedule min–max | Record first | Record min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | 0.249 | 0.093–0.119 | 0.038 | 0.037–0.038 | 1.470 | 0.221–0.260 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | 0.258 | 0.095–0.119 | 0.038 | 0.038–0.038 | 1.475 | 0.200–0.211 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | 0.262 | 0.078–0.113 | 1.785 | 1.021–1.076 | 0.466 | 0.197–0.289 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | 0.250 | 0.090–0.122 | 1.128 | 0.718–0.814 | 0.494 | 0.224–0.251 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 0.246 | 0.076–0.129 | 1.093 | 0.648–0.702 | 0.662 | 0.367–0.390 |
+| Coprime rotation | auto / 4,096 B / 2.000 | 0.018 | 0.004–0.007 | 0.268 | 0.141–0.153 | 1.254 | 0.653–0.674 |
+| Coprime rotation | auto / 65,536 B / 1.250 | 0.021 | 0.004–0.008 | 0.014 | 0.010–0.014 | 1.085 | 0.044–0.066 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 0.022 | 0.005–0.009 | 0.014 | 0.011–0.017 | 0.218 | 0.033–0.048 |
+| Equal swap | auto / 0 B / 1.000 | 0.008 | 0.007–0.008 | 0.001 | 0.001–0.002 | 0.249 | 0.088–0.089 |
+| Equal swap | auto / 4,096 B / 1.000 | 0.020 | 0.007–0.007 | 0.001 | 0.001–0.002 | 0.264 | 0.087–0.090 |
+| Equal swap | auto / 4,096 B / 2.000 | 0.010 | 0.007–0.008 | 0.002 | 0.001–0.002 | 0.253 | 0.088–0.094 |
+| Equal swap | auto / 65,536 B / 1.250 | 0.024 | 0.007–0.007 | 0.002 | 0.001–0.002 | 0.255 | 0.084–0.089 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0.010 | 0.007–0.007 | 0.002 | 0.001–0.002 | 0.286 | 0.087–0.095 |
+| Gaps 64 | auto / 0 B / 1.000 | 0.865 | 0.138–0.393 | 6.022 | 5.916–5.997 | 1.502 | 0.469–0.637 |
+| Gaps 64 | auto / 4,096 B / 1.000 | 0.738 | 0.136–0.344 | 6.049 | 6.024–6.044 | 1.568 | 0.476–0.666 |
+| Gaps 64 | auto / 4,096 B / 2.000 | 0.742 | 0.137–0.332 | 7.755 | 6.749–6.857 | 1.020 | 0.434–0.459 |
+| Gaps 64 | auto / 65,536 B / 1.250 | 0.737 | 0.136–0.322 | 7.307 | 6.528–6.720 | 1.057 | 0.430–0.448 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 0.727 | 0.513–0.516 | 8.836 | 8.691–8.699 | 1.801 | 1.666–1.676 |
+| Left shift 4096 B | auto / 0 B / 1.000 | 0.019 | 0.007–0.007 | 0.004 | 0.004–0.009 | 0.268 | 0.042–0.044 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | 0.009 | 0.007–0.008 | 0.018 | 0.004–0.004 | 0.257 | 0.042–0.045 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | 0.022 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.262 | 0.043–0.044 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | 0.018 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.274 | 0.042–0.047 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.009 | 0.006–0.007 | 0.013 | 0.004–0.004 | 0.288 | 0.043–0.044 |
+| Near-equal swap | auto / 4,096 B / 2.000 | 0.012 | 0.007–0.008 | 2.234 | 1.055–1.896 | 1.041 | 0.085–0.092 |
+| Near-equal swap | auto / 65,536 B / 1.250 | 0.013 | 0.007–0.009 | 0.027 | 0.017–0.019 | 1.120 | 0.089–0.108 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 0.024 | 0.008–0.008 | 0.020 | 0.020–0.021 | 0.296 | 0.111–0.114 |
+| Near-equal swap, small | auto / 0 B / 1.000 | 0.007 | 0.006–0.008 | 0.002 | 0.002–0.002 | 1.003 | 0.072–0.077 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | 0.010 | 0.006–0.007 | 0.002 | 0.002–0.002 | 1.009 | 0.051–0.069 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | 0.006 | 0.002–0.002 | 0.016 | 0.010–0.011 | 0.154 | 0.042–0.044 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | 0.011 | 0.002–0.002 | 0.008 | 0.004–0.004 | 1.006 | 0.033–0.036 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | 0.006 | 0.002–0.002 | 0.009 | 0.002–0.002 | 0.032 | 0.021–0.023 |
+| Right shift 4096 B | auto / 0 B / 1.000 | 0.019 | 0.007–0.007 | 0.004 | 0.004–0.004 | 0.288 | 0.044–0.055 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | 0.017 | 0.008–0.008 | 0.004 | 0.004–0.004 | 0.279 | 0.044–0.045 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | 0.017 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.258 | 0.041–0.043 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | 0.020 | 0.007–0.007 | 0.005 | 0.004–0.004 | 0.294 | 0.044–0.045 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.010 | 0.007–0.007 | 0.012 | 0.004–0.005 | 0.293 | 0.046–0.049 |
+| Three blocks | auto / 4,096 B / 2.000 | 0.019 | 0.008–0.008 | 1.559 | 0.891–0.895 | 1.921 | 1.028–1.039 |
+| Three blocks | auto / 65,536 B / 1.250 | 0.012 | 0.008–0.009 | 0.114 | 0.076–0.078 | 0.318 | 0.156–0.165 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 0.012 | 0.008–0.009 | 0.026 | 0.024–0.025 | 0.253 | 0.061–0.064 |
+
+</details>
+
+<details>
+<summary>Arc A770 traffic and scratch</summary>
+
+| Layout | Profile / grant / WA limit | Route | Reason / fallback | Moved B | Managed B | Scratch writes B | Peak scratch B | Managed WA | Total WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | dag | closed_only | 22,892,544 | 22,892,544 | 0 | 0 | 1.000000 | 1.000000 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | dag | closed_only | 22,892,544 | 22,892,544 | 0 | 0 | 1.000000 | 1.000000 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | snapshot | snapshot | 22,892,544 | 22,892,544 | 36,864 | 4,096 | 1.000000 | 1.001610 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | reuse | reuse | 22,892,544 | 25,120,768 | 2,322,432 | 59,948 | 1.097334 | 1.198783 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,892,544 | 28,733,440 | 6,909,952 | 1,040,384 | 1.255144 | 1.556987 |
+| Coprime rotation | auto / 4,096 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,604 | 4,096 | 1.000000 | 1.500000 |
+| Coprime rotation | auto / 65,536 B / 1.250 | dag | program_write_limit | 16,777,212 | 16,777,212 | 65,536 | 65,536 | 1.000000 | 1.003906 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Equal swap | auto / 0 B / 1.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 4,096 B / 1.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 4,096 B / 2.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 65,536 B / 1.250 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | closed_only | 134,217,728 | 134,217,728 | 0 | 0 | 1.000000 | 1.000000 |
+| Gaps 64 | auto / 0 B / 1.000 | dag | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 0 | 0 | 1.000000 | 1.000000 |
+| Gaps 64 | auto / 4,096 B / 1.000 | dag | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 0 | 0 | 1.000000 | 1.000000 |
+| Gaps 64 | auto / 4,096 B / 2.000 | dag | program_transfer_limit | 146,407,780 | 146,407,780 | 4,072 | 4,072 | 1.000000 | 1.000028 |
+| Gaps 64 | auto / 65,536 B / 1.250 | dag | program_transfer_limit | 146,407,780 | 146,407,780 | 64,776 | 64,776 | 1.000000 | 1.000442 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Left shift 4096 B | auto / 0 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 4,096 | 4,096 | 1.000000 | 1.000061 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 65,536 | 65,536 | 1.000000 | 1.000977 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Near-equal swap | auto / 4,096 B / 2.000 | dag | program_command_limit | 134,217,732 | 134,217,732 | 4,096 | 4,096 | 1.000000 | 1.000031 |
+| Near-equal swap | auto / 65,536 B / 1.250 | dag | program_write_limit | 134,217,732 | 134,217,732 | 65,508 | 65,508 | 1.000000 | 1.000488 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 134,217,732 | 134,217,732 | 67,108,868 | 1,048,576 | 1.000000 | 1.500000 |
+| Near-equal swap, small | auto / 0 B / 1.000 | dag | closed_only | 262,148 | 262,148 | 0 | 0 | 1.000000 | 1.000000 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | dag | closed_only | 262,148 | 262,148 | 0 | 0 | 1.000000 | 1.000000 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | snapshot | snapshot | 262,148 | 262,148 | 131,072 | 4,096 | 1.000000 | 1.499992 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | dag | program_write_limit | 262,148 | 262,148 | 52,432 | 52,432 | 1.000000 | 1.200009 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 262,148 | 262,148 | 262,148 | 262,148 | 1.000000 | 2.000000 |
+| Right shift 4096 B | auto / 0 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 4,096 | 4,096 | 1.000000 | 1.000061 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 65,536 | 65,536 | 1.000000 | 1.000977 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Three blocks | auto / 4,096 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 4,096 | 1.000000 | 1.090909 |
+| Three blocks | auto / 65,536 B / 1.250 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 65,536 | 1.000000 | 1.090909 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+
+</details>
+
+<details>
+<summary>Arc A770 movement commands</summary>
+
+| Layout | Profile / grant / WA limit | Logical transfers | Move cmds | Copy cmds | Copy regions | Dispatches | Barriers | Command bound | Chains | Waves |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | 5,723,136 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | 5,723,136 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | 5,598 | 401 | 0 | 0 | 401 | 402 | 401 | 401 | 0 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | 3,991 | 433 | 34 | 34 | 399 | 420 | 433 | 399 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 625 | 165 | 165 | 460 | 485 | 625 | 460 | 0 |
+| Coprime rotation | auto / 4,096 B / 2.000 | 6,154 | 2,053 | 3 | 3 | 2,050 | 2,053 | 2,053 | 2,050 | 0 |
+| Coprime rotation | auto / 65,536 B / 1.250 | 4,210,687 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 13 | 5 | 7 | 8 | 12 | 13 | 8 | 0 |
+| Equal swap | auto / 0 B / 1.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 4,096 B / 1.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 4,096 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 65,536 B / 1.250 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 33,554,432 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Gaps 64 | auto / 0 B / 1.000 | 36,601,945 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Gaps 64 | auto / 4,096 B / 1.000 | 36,601,945 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Gaps 64 | auto / 4,096 B / 2.000 | 36,602,963 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | auto / 65,536 B / 1.250 | 36,618,139 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 3,883 | 216 | 218 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Left shift 4096 B | auto / 0 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Near-equal swap | auto / 4,096 B / 2.000 | 33,555,457 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap | auto / 65,536 B / 1.250 | 33,570,810 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 69 | 5 | 7 | 64 | 68 | 69 | 64 | 0 |
+| Near-equal swap, small | auto / 0 B / 1.000 | 65,537 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | 65,537 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 0 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | 103 | 39 | 5 | 5 | 34 | 39 | 39 | 34 | 0 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | 78,645 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | 4 | 4 | 4 | 6 | 0 | 3 | 4 | 0 | 0 |
+| Right shift 4096 B | auto / 0 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Three blocks | auto / 4,096 B / 2.000 | 32,861 | 2,743 | 4 | 4 | 2,739 | 2,743 | 2,743 | 2,739 | 0 |
+| Three blocks | auto / 65,536 B / 1.250 | 2,069 | 177 | 4 | 4 | 173 | 177 | 177 | 173 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+
+</details>
+
+<details>
+<summary>Arc A770 schedule counters</summary>
+
+| Layout | Profile / grant / WA limit | Program calls | Blocked repeats | DAG workers | Metadata B |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 512 | auto / 0 B / 1.000 | 0 | 0 | 9,216 | 256,016 |
+| Aligned 256 seed 512 | auto / 4,096 B / 1.000 | 0 | 0 | 9,216 | 256,016 |
+| Aligned 256 seed 512 | auto / 4,096 B / 2.000 | 5,598 | 0 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 65,536 B / 1.250 | 3,991 | 1 | 0 | 0 |
+| Aligned 256 seed 512 | auto / 1,048,576 B / 2.000 | 3,043 | 1 | 0 | 0 |
+| Coprime rotation | auto / 4,096 B / 2.000 | 6,154 | 2,049 | 0 | 0 |
+| Coprime rotation | auto / 65,536 B / 1.250 | 0 | 0 | 16,384 | 664 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Equal swap | auto / 0 B / 1.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 4,096 B / 1.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 4,096 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 65,536 B / 1.250 | 0 | 0 | 16,777,216 | 328 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0 | 0 | 16,777,216 | 328 |
+| Gaps 64 | auto / 0 B / 1.000 | 0 | 0 | 499,975 | 740,232 |
+| Gaps 64 | auto / 4,096 B / 1.000 | 0 | 0 | 499,975 | 740,232 |
+| Gaps 64 | auto / 4,096 B / 2.000 | 0 | 0 | 500,993 | 740,232 |
+| Gaps 64 | auto / 65,536 B / 1.250 | 0 | 0 | 516,169 | 740,232 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 0 B / 1.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 4,096 B / 1.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 4,096 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 65,536 B / 1.250 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Near-equal swap | auto / 4,096 B / 2.000 | 0 | 0 | 1,024 | 664 |
+| Near-equal swap | auto / 65,536 B / 1.250 | 0 | 0 | 16,377 | 664 |
+| Near-equal swap | auto / 1,048,576 B / 2.000 | 197 | 64 | 0 | 0 |
+| Near-equal swap, small | auto / 0 B / 1.000 | 0 | 0 | 1 | 664 |
+| Near-equal swap, small | auto / 4,096 B / 1.000 | 0 | 0 | 1 | 664 |
+| Near-equal swap, small | auto / 4,096 B / 2.000 | 103 | 32 | 0 | 0 |
+| Near-equal swap, small | auto / 65,536 B / 1.250 | 0 | 0 | 13,108 | 664 |
+| Near-equal swap, small | auto / 1,048,576 B / 2.000 | 4 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 0 B / 1.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 4,096 B / 1.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 4,096 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 65,536 B / 1.250 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Three blocks | auto / 4,096 B / 2.000 | 32,861 | 2,736 | 0 | 0 |
+| Three blocks | auto / 65,536 B / 1.250 | 2,069 | 170 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+
+</details>
+
+### Optimization ablations
+
+<details>
+<summary>RTX 5060 Ti timings (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Route | Trials | Plan med. | Schedule med. | Record med. | GPU first | GPU med. | GPU min–max | Total first | Total med. | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.084 | 0.662 | 0.828 | 0.956 | 0.955 | 0.948–0.960 | 2.607 | 2.587 | 2.559–2.596 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | reuse | 3 | 0.089 | 0.630 | 0.685 | 0.861 | 0.852 | 0.851–0.853 | 49.095 | 2.312 | 2.312–2.321 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | reuse | 3 | 0.079 | 0.651 | 1.172 | 2.472 | 2.467 | 2.467–2.468 | 4.511 | 4.473 | 4.471–4.497 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | reuse | 3 | 0.096 | 0.668 | 0.817 | 0.958 | 0.958 | 0.956–0.965 | 2.760 | 2.603 | 2.558–2.613 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | 3 | 0.177 | 0.377 | 0.786 | 20.829 | 20.868 | 20.865–20.894 | 52.616 | 22.283 | 22.243–22.548 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | dag | 3 | 0.176 | 1.393 | 0.722 | 2,556.719 | 2,558.465 | 2,558.013–2,558.559 | 2,668.525 | 2,560.931 | 2,560.910–2,561.322 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.003 | 0.012 | 0.230 | 0.078 | 0.080 | 0.078–0.080 | 0.378 | 0.369 | 0.369–0.371 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | dag | 3 | 0.003 | 0.009 | 0.353 | 1.619 | 1.630 | 1.621–1.634 | 111.474 | 2.043 | 2.028–2.066 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | snapshot | 3 | 0.004 | 0.013 | 0.236 | 0.080 | 0.079 | 0.079–0.080 | 8.735 | 0.379 | 0.370–0.394 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.146 | 7.494 | 4.797 | 19.679 | 19.660 | 19.658–19.665 | 55.433 | 32.203 | 32.167–32.434 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | dag | 3 | 0.143 | 7.490 | 0.669 | 109.070 | 108.974 | 108.898–109.005 | 219.475 | 117.661 | 117.423–117.801 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | snapshot | 3 | 0.145 | 7.507 | 4.867 | 19.658 | 19.664 | 19.659–19.669 | 33.165 | 32.298 | 32.182–33.327 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | snapshot | 3 | 0.142 | 5.449 | 4.826 | 19.687 | 19.661 | 19.660–19.684 | 30.199 | 30.233 | 30.213–30.545 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | dag | 3 | 0.144 | 7.715 | 0.652 | 108.910 | 108.906 | 108.859–109.026 | 118.362 | 117.904 | 117.878–117.956 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.225 | 0.324 | 0.325 | 0.322–0.327 | 39.527 | 0.598 | 0.597–0.601 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.221 | 5.236 | 5.249 | 5.247–5.258 | 5.517 | 5.519 | 5.518–5.531 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.974 | 13.885 | 8.485 | 32.079 | 31.740 | 31.734–31.746 | 77.039 | 55.326 | 54.636–55.420 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | dag | 3 | 0.982 | 10.215 | 1.784 | 6,032.619 | 6,071.678 | 6,052.659–6,078.444 | 6,167.045 | 6,085.171 | 6,065.678–6,091.953 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | dag | 3 | 0.967 | 16.575 | 3.169 | 6,060.768 | 6,079.353 | 6,059.898–6,083.012 | 6,083.315 | 6,100.511 | 6,081.139–6,102.857 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | dag | 3 | 0.989 | 14.819 | 3.140 | 6,071.454 | 6,060.279 | 6,028.011–6,069.653 | 6,095.303 | 6,080.193 | 6,047.037–6,089.107 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.238 | 0.322 | 0.325 | 0.324–0.325 | 38.391 | 0.610 | 0.609–0.633 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.229 | 3.798 | 3.800 | 3.799–3.802 | 4.077 | 4.086 | 4.075–4.086 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.010 | 0.028 | 0.290 | 0.735 | 0.734 | 0.733–0.734 | 1.106 | 1.122 | 1.105–1.989 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.028 | 0.284 | 0.758 | 0.734 | 0.734–0.734 | 1.122 | 1.103 | 1.099–1.123 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.027 | 0.348 | 1.321 | 1.324 | 1.321–1.328 | 1.764 | 1.759 | 1.751–1.764 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | dag | 3 | 0.009 | 0.018 | 0.449 | 23.866 | 23.866 | 23.841–23.892 | 134.024 | 24.376 | 24.368–24.488 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.028 | 0.288 | 0.737 | 0.738 | 0.736–0.741 | 1.102 | 1.109 | 1.100–1.119 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.029 | 0.287 | 0.734 | 0.735 | 0.733–0.736 | 9.629 | 1.109 | 1.101–1.124 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti host timing ranges (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Plan first | Plan min–max | Schedule first | Schedule min–max | Record first | Record min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 0.086 | 0.081–0.089 | 0.673 | 0.661–0.666 | 0.834 | 0.799–0.832 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | 0.220 | 0.082–0.091 | 1.064 | 0.630–0.644 | 46.855 | 0.683–0.686 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | 0.107 | 0.078–0.082 | 0.660 | 0.648–0.658 | 1.187 | 1.171–1.184 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | 0.102 | 0.089–0.103 | 0.737 | 0.653–0.669 | 0.903 | 0.800–0.823 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0.181 | 0.173–0.408 | 0.373 | 0.368–0.383 | 31.140 | 0.782–0.816 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | 0.784 | 0.172–0.180 | 2.109 | 1.384–1.958 | 108.743 | 0.711–0.770 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 0.007 | 0.003–0.005 | 0.018 | 0.012–0.015 | 0.237 | 0.230–0.237 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | 0.007 | 0.003–0.004 | 0.010 | 0.009–0.009 | 109.761 | 0.353–0.382 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | 0.007 | 0.003–0.007 | 0.017 | 0.012–0.018 | 8.557 | 0.230–0.256 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 0.715 | 0.145–0.152 | 8.834 | 7.491–7.494 | 26.078 | 4.771–5.014 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | 0.140 | 0.140–0.157 | 8.281 | 7.475–7.644 | 101.829 | 0.658–0.706 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | 0.140 | 0.143–0.154 | 7.488 | 7.503–7.518 | 4.805 | 4.760–5.018 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | 0.145 | 0.141–0.143 | 5.460 | 5.446–5.464 | 4.792 | 4.819–4.872 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | 0.148 | 0.141–0.164 | 8.256 | 7.689–7.733 | 0.655 | 0.649–0.674 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.014 | 0.007–0.007 | 0.004 | 0.003–0.004 | 39.115 | 0.223–0.229 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.004 | 0.004–0.004 | 0.229 | 0.220–0.224 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 3.381 | 0.964–0.975 | 16.377 | 13.317–14.037 | 25.024 | 8.438–8.581 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | 3.925 | 0.981–0.985 | 17.454 | 10.158–10.224 | 112.868 | 1.741–1.836 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | 2.110 | 0.967–0.983 | 16.809 | 15.626–16.647 | 3.193 | 3.119–3.172 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | 1.022 | 0.970–1.000 | 18.421 | 14.727–15.571 | 3.948 | 3.137–3.194 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.022 | 0.007–0.007 | 0.004 | 0.003–0.004 | 37.966 | 0.234–0.258 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.227 | 0.223–0.233 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 0.010 | 0.009–0.010 | 0.029 | 0.027–0.040 | 0.287 | 0.287–1.172 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | 0.009 | 0.009–0.010 | 0.028 | 0.027–0.028 | 0.281 | 0.282–0.286 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | 0.010 | 0.009–0.010 | 0.028 | 0.027–0.028 | 0.356 | 0.342–0.349 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | 0.023 | 0.009–0.010 | 0.014 | 0.017–0.018 | 110.028 | 0.431–0.451 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | 0.010 | 0.009–0.010 | 0.028 | 0.027–0.029 | 0.281 | 0.282–0.296 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | 0.008 | 0.009–0.010 | 0.029 | 0.029–0.029 | 8.798 | 0.283–0.303 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti traffic and scratch</summary>
+
+| Layout | Profile / grant / WA limit | Route | Reason / fallback | Moved B | Managed B | Scratch writes B | Peak scratch B | Managed WA | Total WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 26,189,824 | 4,354,048 | 1,048,576 | 1.142398 | 1.332321 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 4,072,341,504 | 4,072,341,504 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | dag | program_transfer_limit | 4,072,341,504 | 4,072,341,504 | 996,608 | 996,608 | 1.000000 | 1.000245 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | dag | program_transfer_limit | 16,777,212 | 16,777,212 | 1,048,576 | 1,048,576 | 1.000000 | 1.062500 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | dag | program_command_limit | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | dag | program_logical_command_limit | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | reuse | 2,220,906,456 | 2,732,926,944 | 512,937,128 | 917,504 | 1.230546 | 1.461504 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | dag | program_transfer_limit | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | dag | program_command_limit | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | dag | program_logical_command_limit | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | dag | program_transfer_limit | 123,033,016 | 123,033,016 | 1,042,656 | 1,042,656 | 1.000000 | 1.008475 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti movement commands</summary>
+
+| Layout | Profile / grant / WA limit | Logical transfers | Move cmds | Copy cmds | Copy regions | Dispatches | Barriers | Command bound | Chains | Waves |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 505 | 39 | 190 | 466 | 507 | 656 | 464 | 0 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | 3,025 | 395 | 21 | 157 | 374 | 397 | 531 | 372 | 0 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | 2,917 | 2,741 | 2,739 | 2,916 | 2 | 2,652 | 2,918 | 0 | 0 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | 2,917 | 505 | 39 | 190 | 466 | 507 | 656 | 464 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 1,802 | 255 | 254 | 1,801 | 1 | 143 | 1,802 | 0 | 142 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | 1,018,334,528 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 11 | 3 | 5 | 8 | 12 | 13 | 8 | 0 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | 4,456,447 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | 29 | 11 | 3 | 5 | 8 | 12 | 13 | 8 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 3,696 | 29 | 216 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | 45,688 | 3,696 | 29 | 216 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | 45,688 | 3,696 | 29 | 216 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 6,478 | 212 | 1,315 | 6,266 | 6,479 | 7,581 | 6,266 | 0 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | 149 | 148 | 148 | 149 | 0 | 146 | 149 | 0 | 0 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | 31,018,918 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | 149 | 16 | 3 | 4 | 13 | 17 | 17 | 13 | 0 |
+
+</details>
+
+<details>
+<summary>RTX 5060 Ti schedule counters</summary>
+
+| Layout | Profile / grant / WA limit | Program calls | Blocked repeats | DAG workers | Metadata B |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | 3,025 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | 0 | 0 | 84,828,064 | 941,792 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 664 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 0 | 0 | 0 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | 0 | 0 | 260,664 | 840 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+
+</details>
+
+<details>
+<summary>Arc A770 timings (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Route | Trials | Plan med. | Schedule med. | Record med. | GPU first | GPU med. | GPU min–max | Total first | Total med. | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.083 | 0.663 | 0.388 | 4.433 | 4.432 | 3.945–4.438 | 5.937 | 5.890 | 5.401–5.896 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | reuse | 3 | 0.082 | 0.629 | 0.327 | 4.915 | 4.291 | 3.829–4.683 | 7.991 | 5.657 | 5.178–6.065 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | reuse | 3 | 0.082 | 0.639 | 3.825 | 20.538 | 18.083 | 15.986–19.871 | 27.327 | 22.962 | 20.817–24.982 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | reuse | 3 | 0.081 | 0.660 | 0.388 | 5.088 | 4.438 | 4.431–4.851 | 7.000 | 5.896 | 5.863–6.318 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | 3 | 0.169 | 0.349 | 3.315 | 38.553 | 38.747 | 38.010–38.771 | 44.915 | 42.972 | 42.204–43.283 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | dag | 3 | 0.167 | 1.357 | 0.594 | 2,942.768 | 2,934.495 | 2,934.298–2,935.174 | 2,947.959 | 2,936.992 | 2,936.813–2,937.688 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.005 | 0.011 | 0.034 | 0.452 | 0.449 | 0.447–0.450 | 0.920 | 0.903 | 0.872–0.904 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | dag | 3 | 0.005 | 0.008 | 0.048 | 4.544 | 4.520 | 4.511–4.525 | 6.478 | 5.012 | 5.004–5.015 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | snapshot | 3 | 0.005 | 0.013 | 0.040 | 0.451 | 0.450 | 0.449–0.451 | 1.019 | 0.910 | 0.898–0.911 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.714 | 8.828 | 1.678 | 50.623 | 52.639 | 33.056–53.701 | 64.290 | 65.262 | 44.693–65.690 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | dag | 3 | 0.610 | 8.756 | 0.526 | 97.928 | 124.595 | 102.548–219.757 | 108.778 | 134.933 | 112.924–230.358 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | snapshot | 3 | 0.621 | 8.779 | 1.663 | 37.983 | 45.662 | 30.929–47.169 | 49.457 | 57.416 | 42.418–58.768 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | snapshot | 3 | 0.724 | 6.729 | 1.665 | 33.181 | 40.713 | 39.691–51.718 | 42.830 | 50.316 | 49.086–61.543 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | dag | 3 | 0.626 | 8.980 | 0.522 | 97.060 | 146.006 | 99.047–209.603 | 108.003 | 157.029 | 109.541–220.672 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.039 | 1.656 | 1.650 | 1.649–1.658 | 2.277 | 2.048 | 2.048–2.126 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.047 | 15.728 | 15.699 | 15.663–15.706 | 16.129 | 16.181 | 16.150–16.190 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | 3 | 2.952 | 16.905 | 3.498 | 73.994 | 74.335 | 74.286–74.397 | 97.832 | 98.271 | 98.240–98.315 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | dag | 3 | 2.960 | 13.160 | 2.621 | 1,183.074 | 1,190.562 | 1,187.898–1,190.784 | 1,210.747 | 1,209.833 | 1,207.005–1,210.446 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | dag | 3 | 0.962 | 17.230 | 4.093 | 1,186.350 | 1,186.623 | 1,184.468–1,186.831 | 1,210.436 | 1,209.907 | 1,207.472–1,212.946 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | dag | 3 | 2.965 | 18.745 | 4.120 | 1,186.415 | 1,186.379 | 1,183.350–1,192.432 | 1,207.480 | 1,212.026 | 1,209.600–1,219.012 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.035 | 1.033 | 1.246 | 1.228–1.651 | 1.632 | 1.667 | 1.649–2.133 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.031 | 11.093 | 13.798 | 11.100–15.688 | 11.539 | 14.174 | 11.460–16.160 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.026 | 0.063 | 2.226 | 2.234 | 2.234–2.241 | 2.679 | 2.687 | 2.686–2.690 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.025 | 0.063 | 2.344 | 2.234 | 2.214–2.257 | 2.822 | 2.685 | 2.674–2.708 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | snapshot | 3 | 0.008 | 0.024 | 0.448 | 3.796 | 3.788 | 3.787–3.805 | 5.619 | 4.646 | 4.624–4.651 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | dag | 3 | 0.009 | 0.016 | 0.092 | 41.220 | 42.693 | 42.494–43.184 | 43.333 | 43.556 | 43.123–43.783 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | snapshot | 3 | 0.009 | 0.025 | 0.065 | 2.241 | 2.234 | 2.222–2.234 | 2.693 | 2.686 | 2.677–2.690 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | snapshot | 3 | 0.008 | 0.026 | 0.063 | 2.225 | 2.234 | 2.068–2.252 | 2.825 | 2.695 | 2.694–2.780 |
+
+</details>
+
+<details>
+<summary>Arc A770 host timing ranges (ms)</summary>
+
+| Layout | Profile / grant / WA limit | Plan first | Plan min–max | Schedule first | Schedule min–max | Record first | Record min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 0.092 | 0.083–0.095 | 0.672 | 0.660–0.664 | 0.414 | 0.387–0.389 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | 0.244 | 0.082–0.089 | 1.059 | 0.628–0.630 | 0.712 | 0.327–0.331 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | 0.100 | 0.080–0.084 | 0.662 | 0.639–0.652 | 3.768 | 3.778–4.034 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | 0.094 | 0.080–0.089 | 0.766 | 0.647–0.661 | 0.422 | 0.384–0.389 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0.169 | 0.164–0.176 | 0.347 | 0.346–0.356 | 3.566 | 3.309–3.333 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | 0.802 | 0.167–0.168 | 2.077 | 1.356–1.782 | 1.660 | 0.594–0.608 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 0.008 | 0.004–0.005 | 0.017 | 0.011–0.012 | 0.054 | 0.032–0.034 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | 0.017 | 0.004–0.006 | 0.012 | 0.008–0.008 | 1.081 | 0.047–0.052 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | 0.008 | 0.005–0.006 | 0.015 | 0.011–0.014 | 0.153 | 0.035–0.041 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 0.931 | 0.623–0.723 | 8.981 | 8.782–8.857 | 1.818 | 1.676–1.862 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | 0.509 | 0.607–0.612 | 8.658 | 8.754–8.761 | 1.037 | 0.515–0.541 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | 0.615 | 0.618–0.726 | 8.774 | 8.779–8.784 | 1.661 | 1.661–1.668 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | 0.607 | 0.624–0.741 | 6.731 | 6.722–6.773 | 1.670 | 1.656–1.677 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | 0.728 | 0.601–0.733 | 8.989 | 8.976–9.068 | 0.516 | 0.518–0.535 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.017 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.257 | 0.037–0.044 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.003 | 0.004–0.004 | 0.040 | 0.042–0.049 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 2.979 | 2.925–2.957 | 14.140 | 16.787–17.017 | 3.732 | 3.480–3.512 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | 3.828 | 2.950–2.972 | 16.620 | 13.132–13.310 | 6.144 | 2.468–2.738 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | 0.970 | 0.952–2.950 | 18.158 | 17.230–18.511 | 4.215 | 4.069–4.221 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | 1.427 | 2.958–3.018 | 16.439 | 18.203–18.848 | 2.540 | 4.102–4.127 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.011 | 0.007–0.008 | 0.005 | 0.004–0.004 | 0.289 | 0.033–0.037 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.003 | 0.004–0.004 | 0.048 | 0.031–0.032 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 0.009 | 0.008–0.010 | 0.026 | 0.025–0.026 | 0.062 | 0.063–0.064 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | 0.009 | 0.008–0.009 | 0.024 | 0.024–0.025 | 0.065 | 0.063–0.063 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | 0.008 | 0.008–0.008 | 0.024 | 0.024–0.024 | 0.494 | 0.447–0.448 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | 0.021 | 0.009–0.009 | 0.016 | 0.015–0.016 | 1.222 | 0.090–0.093 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | 0.008 | 0.009–0.009 | 0.025 | 0.025–0.025 | 0.063 | 0.061–0.068 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | 0.008 | 0.008–0.009 | 0.025 | 0.025–0.027 | 0.178 | 0.062–0.064 |
+
+</details>
+
+<details>
+<summary>Arc A770 traffic and scratch</summary>
+
+| Layout | Profile / grant / WA limit | Route | Reason / fallback | Moved B | Managed B | Scratch writes B | Peak scratch B | Managed WA | Total WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 26,189,824 | 4,354,048 | 1,048,576 | 1.142398 | 1.332321 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | reuse | reuse | 22,925,312 | 29,597,696 | 7,761,920 | 1,048,576 | 1.291049 | 1.629623 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 4,072,341,504 | 4,072,341,504 | 0 | 0 | 1.000000 | 1.000000 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | dag | program_transfer_limit | 4,072,341,504 | 4,072,341,504 | 996,608 | 996,608 | 1.000000 | 1.000245 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | dag | program_transfer_limit | 16,777,212 | 16,777,212 | 1,048,576 | 1,048,576 | 1.000000 | 1.062500 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | snapshot | snapshot | 16,777,212 | 16,777,212 | 8,388,608 | 1,048,576 | 1.000000 | 1.500000 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | dag | program_command_limit | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | snapshot | open_paths_exceed_wave_limit | 146,407,780 | 146,407,780 | 1,045,544 | 1,045,544 | 1.000000 | 1.007141 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | dag | program_logical_command_limit | 146,407,780 | 146,407,780 | 1,022,988 | 1,022,988 | 1.000000 | 1.006987 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | reuse | reuse | 2,220,906,456 | 2,732,926,944 | 512,937,128 | 917,504 | 1.230546 | 1.461504 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | dag | program_transfer_limit | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | dag | program_command_limit | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | dag | program_logical_command_limit | 2,220,906,456 | 2,220,906,456 | 1,048,108 | 1,048,108 | 1.000000 | 1.000472 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 1,048,576 | 1,048,576 | 1.000000 | 1.015625 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | waves | bounded_open_moves | 67,108,864 | 67,108,864 | 0 | 0 | 1.000000 | 1.000000 |
+| Three blocks | auto / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | dag | program_transfer_limit | 123,033,016 | 123,033,016 | 1,042,656 | 1,042,656 | 1.000000 | 1.008475 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | snapshot | snapshot | 123,033,016 | 123,033,016 | 11,184,816 | 1,048,576 | 1.000000 | 1.090909 |
+
+</details>
+
+<details>
+<summary>Arc A770 movement commands</summary>
+
+| Layout | Profile / grant / WA limit | Logical transfers | Move cmds | Copy cmds | Copy regions | Dispatches | Barriers | Command bound | Chains | Waves |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 656 | 190 | 190 | 466 | 507 | 656 | 464 | 0 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | 3,025 | 531 | 157 | 157 | 374 | 397 | 531 | 372 | 0 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | 2,917 | 2,918 | 2,916 | 2,978 | 2 | 2,652 | 2,918 | 0 | 0 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | 2,917 | 656 | 190 | 190 | 466 | 507 | 656 | 464 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 1,802 | 1,802 | 1,801 | 3,576 | 1 | 143 | 1,802 | 0 | 142 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | 1,018,334,528 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 13 | 5 | 7 | 8 | 12 | 13 | 8 | 0 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | 4,456,447 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | 29 | 13 | 5 | 7 | 8 | 12 | 13 | 8 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 3,883 | 216 | 218 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | 45,688 | 3,883 | 216 | 218 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | 45,688 | 3,883 | 216 | 218 | 3,667 | 3,697 | 3,883 | 3,667 | 0 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | 36,857,692 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 7,581 | 1,315 | 1,342 | 6,266 | 6,479 | 7,581 | 6,266 | 0 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | 555,488,641 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 1 | 2 | 0 | 0 | 2 | 4 | 2 | 0 | 1 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 1 | 1 | 0 | 0 | 1 | 2 | 1 | 0 | 1 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | 149 | 149 | 149 | 281 | 0 | 146 | 149 | 0 | 0 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | 31,018,918 | 2 | 0 | 0 | 2 | 3 | 2 | 0 | 0 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | 149 | 17 | 4 | 7 | 13 | 17 | 17 | 13 | 0 |
+
+</details>
+
+<details>
+<summary>Arc A770 schedule counters</summary>
+
+| Layout | Profile / grant / WA limit | Program calls | Blocked repeats | DAG workers | Metadata B |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 256 seed 20261226 | auto / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | fixed / 1,048,576 B / 2.000 | 3,025 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | no-chain / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Aligned 256 seed 20261226 | no-block / 1,048,576 B / 2.000 | 2,917 | 0 | 0 | 0 |
+| Capture-109 | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Capture-109 | wave128 / 1,048,576 B / 2.000 | 0 | 0 | 84,828,064 | 941,792 |
+| Coprime rotation | auto / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Coprime rotation | no-block / 1,048,576 B / 2.000 | 0 | 0 | 262,144 | 664 |
+| Coprime rotation | no-boundary / 1,048,576 B / 2.000 | 29 | 8 | 0 | 0 |
+| Gaps 64 | auto / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | no-chain / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Gaps 64 | no-boundary / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | wave128 / 1,048,576 B / 2.000 | 45,688 | 0 | 0 | 0 |
+| Gaps 64 | logical-limit / 1,048,576 B / 2.000 | 0 | 0 | 755,722 | 740,232 |
+| Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Left shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Random 1024 | auto / 1,048,576 B / 2.000 | 47,122 | 0 | 0 | 0 |
+| Random 1024 | fixed / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Random 1024 | no-chain / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Random 1024 | logical-limit / 1,048,576 B / 2.000 | 0 | 0 | 262,027 | 4,575,720 |
+| Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Right shift 4096 B | no-boundary / 1,048,576 B / 2.000 | 0 | 0 | 0 | 0 |
+| Three blocks | auto / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | fixed / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | no-chain / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | no-block / 1,048,576 B / 2.000 | 0 | 0 | 260,664 | 840 |
+| Three blocks | no-boundary / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+| Three blocks | logical-limit / 1,048,576 B / 2.000 | 149 | 10 | 0 | 0 |
+
+</details>
+
+<!-- measurements:end -->
+
+## Observations
+
+Equal swap selects the short private-word cycle at unit WA and zero scratch on both devices. On the RTX, it finishes in 1.362 ms compared with 1.626 ms for Full. On the Arc, Full is slightly faster at 3.868 ms versus 4.094 ms for Auto. Full uses 128 MiB of scratch for this case. The separate Rotate kernel is also measured, as are the scratch-backed Snapshot and Reuse requests.
+
+Fibonacci swap selects Reuse and uses about 1 MiB of peak scratch at 1.634295 total WA. Auto takes 1.111 ms on the RTX and 1.744 ms on the Arc, compared with 49.007 ms and 54.447 ms for direct DAG. The additional writes buy wider parallel copies across the compressed dependency chain.
+
+For Random 1024, Auto uses 917,504 bytes of scratch and takes 53.879 ms on the RTX and 98.318 ms on the Arc. Full consumes 2,220,906,456 bytes of scratch and finishes in 50.612 ms and 77.597 ms, respectively. On the Arc, Auto's GPU time is slightly lower than Full's, while schedule construction and recording account for most of the difference in total time. Gaps 64 also favors Full on both devices. Auto tries reverse waves, reaches the bound, and executes an ordered snapshot.
+
+
+
+All three captures select reverse waves with no external scratch and WA 1.000000. The RTX totals range from 22.291 ms to 33.396 ms. The Arc totals range from 43.716 ms to 77.620 ms. Full is faster than Auto on the Arc for Capture-254 and Capture-261, and needs about 4.4 GiB of scratch. For Capture-254, Auto records 360 movement commands on the RTX and 3,132 on the Arc. The same planner selects 74 waves on both devices. Intel Mesa uses the recorder's smaller ungrouped transfer commands, which contributes to the higher recording cost. The direct DAG takes seconds on all three captures on both GPUs.
+
+
+The ablations show where each optimization changes the route or work. On the RTX, Three blocks records 16 movement commands with chains and 148 without them, changing total time from 1.122 to 1.759 ms. Removing Repeat blocking exceeds the expansion limit and makes the same input fall back to the DAG at 24.376 ms. Applying the limit to logical calls makes Random 1024 fall back with 6,080.193 ms, compared with 55.326 ms for the 6,478-command Reuse run. Fixed checkpoints also trigger the expansion limit on Random 1024. The same fixed thresholds help Aligned 256 seed 20261226 on the RTX, giving 2.312 ms and WA 1.332321, compared with 2.587 ms and WA 1.629623 with grant-relative thresholds.
+
+The two 4,096-byte shift directions record a tile-save dispatch followed by a tiled move. On the RTX, removing boundary staging cuts WA from 1.015625 to 1.000000 and slows the right shift from 0.610 to 4.086 ms and the left shift from 0.598 to 5.519 ms.
+
+
+Capture-109 uses 142 reverse waves. Fixing the ceiling at 128 rejects the wave schedule and the subsequent ordered trial reaches the transfer limit. Direct DAG fallback increases total time from 22.283 to 2,560.931 ms on the RTX and from 42.972 to 2,936.992 ms on the Arc in the ablation runs.
+
+
+The 1.000 WA cap gives a closed cycle no writes for saving boundaries. For the large Near-equal swap, both the zero grant and the 4 KiB grant select a single cursor worker for 33,554,433 words. Some long serial dispatches ended with `VK_ERROR_DEVICE_LOST`. The scratch and WA controls list the affected profiles. Any completed observations for those profiles remain visible with their actual trial count. The smaller Near-equal swap verifies the same single-cycle geometry at both grants. The 4 KiB grant speeds up this input only when the WA cap allows scratch writes.
+
+
+## Comparison with Vulformer
+
+The upstream timings are fresh runs of Vulformer’s `measure_compressed_relocation` at `e9a7350ec`, the PR #512 revision with the same planner, schedule compiler, recorder and relocation shaders as the port's source commit. This binary used Clang 21.1.8 and Release `-O2 -UNDEBUG -D_GLIBCXX_ASSERTIONS`, with SPIR-V built by `glslang -V`. It receives the same move records and uses a 1 MiB grant and WA cap 2.000. Each layout starts a separate process and uses the median of three repetitions after the first sample. The original harness uses its own Vulkan runtime, backing allocation, pipeline and fence management, and an oracle reconstructed from its input pattern.
+
+Count parity compares moved, managed and scratch writes, peak scratch, waves, dispatches, barriers, copy regions, and total movement commands. The labels describe the same schedule at different levels of detail. For example, Vulformer’s private-word `direct_cycle` is a path within the sample’s `dag` route.
+
+<!-- upstream:start -->
+
+| GPU | Layout | Sample route | Vulformer path | Vulformer GPU (ms) | Sample GPU (ms) | Vulformer first total (ms) | Vulformer total (ms) | Sample total (ms) | Vulformer record (ms) | Sample record (ms) | Traffic and command counts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| RTX 5060 Ti | Equal swap | dag | direct_cycle | 0.807 | 0.888 | 23.677 | 1.085 | 1.362 | 0.129 | 0.397 | Match |
+| RTX 5060 Ti | Fibonacci swap | reuse | reuse | 0.674 | 0.696 | 18.385 | 0.866 | 1.111 | 0.092 | 0.327 | Match |
+| RTX 5060 Ti | Three blocks | snapshot | snapshot | 0.702 | 0.737 | 18.198 | 0.856 | 1.127 | 0.059 | 0.296 | Match |
+| RTX 5060 Ti | Random 1024 | reuse | reuse | 31.981 | 31.764 | 85.923 | 56.918 | 53.879 | 9.706 | 8.507 | Match |
+| RTX 5060 Ti | Right shift 4096 B | waves | memmove | 0.298 | 0.323 | 40.351 | 0.392 | 0.599 | 0.032 | 0.226 | Match |
+| RTX 5060 Ti | Capture-109 | waves | reverse_wave+memmove | 20.808 | 20.872 | 63.000 | 22.202 | 22.291 | 0.589 | 0.788 | Match |
+| Arc A770 | Equal swap | dag | direct_cycle | 3.665 | 3.583 | 3.991 | 4.148 | 4.094 | 0.057 | 0.089 | Match |
+| Arc A770 | Fibonacci swap | reuse | reuse | 3.114 | 1.301 | 3.908 | 3.641 | 1.744 | 0.066 | 0.086 | Match |
+| Arc A770 | Three blocks | snapshot | snapshot | 2.721 | 2.239 | 2.954 | 3.161 | 2.698 | 0.044 | 0.063 | Match |
+| Arc A770 | Random 1024 | reuse | reuse | 80.645 | 74.130 | 142.171 | 101.395 | 98.318 | 4.940 | 3.495 | Match |
+| Arc A770 | Right shift 4096 B | waves | memmove | 1.744 | 1.700 | 2.059 | 2.154 | 2.107 | 0.020 | 0.044 | Match |
+| Arc A770 | Capture-109 | waves | reverse_wave+memmove | 39.057 | 39.189 | 49.015 | 45.996 | 43.716 | 4.548 | 3.323 | Match |
+
+<!-- upstream:end -->
+
+On the RTX, the standalone GPU times are close to the original runtime's. For the short GPU operations, command recording takes about 0.19–0.27 ms longer in the sample. The sample creates its batch fence and timestamp pool during recording and uses its own command allocation path. Vulformer reuses its runtime's command and fence resources and creates the measurement query pool before the timed block.
+
+Arc Fibonacci swap shows a larger spread. An additional five-repeat run of standalone Auto in isolation gave 2.357 ms of GPU time. Repeating the main interleaved order gave 2.008 ms. In Vulformer, consecutive Auto trials gave 3.104 ms before interleaving, 1.388 ms when interleaved with DAG, and 1.791 ms in the subsequent consecutive trials. Within the standalone runtime, substituting the exact Vulformer SPIR-V and moving the active backing and scratch offsets from 128 bytes to zero yielded Fibonacci medians between 2.342 and 2.364 ms across all four combinations. Equal swap stayed between 3.579 and 3.580 ms in the same controls. The Fibonacci timing depends on the preceding GPU workload even when the schedule and recorded counts match.
+
+The optional [upstream replay helper](vulkan/compare_upstream.py) accepts an existing Vulformer measure executable alongside its matching shared library. Supply `main/fixtures.jsonl`, a destination JSONL path, the device index to ICD mappings, and each requested `--layout`. Pass its output to `vulkan/report.py` using `--upstream` to regenerate the comparison table.

@@ -1,0 +1,271 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+struct Node {
+    uint64_t kind, left, right, offset, stride, count;
+    uint64_t edges, virtuals, prefix, suffix, cuts;
+};
+struct Group {
+    uint64_t end_worker, scratch_begin, width, root, direct_index, direct_count;
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Nodes {
+    Node data[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Groups {
+    Group data[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer DirectAddresses {
+    uint64_t data[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
+    uint value;
+};
+layout(push_constant) uniform Arguments {
+    Nodes nodes;
+    Groups groups;
+    DirectAddresses direct_addresses;
+    uint64_t scratch;
+    uint64_t workers;
+    uint64_t limit;
+    uint group_count;
+    uint stage_boundaries;
+} args;
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint direct_only = 0u;
+
+uint64_t segments(uint64_t n) {
+    return n / args.limit + uint64_t(n % args.limit != 0ul);
+}
+
+uint64_t internal_segments(Node node) {
+    return node.virtuals == 0ul ? 0ul : node.virtuals - 1ul + node.cuts;
+}
+
+u64vec2 edge_at(uint id, uint64_t x, uint64_t rank) {
+    for (;;) {
+        Node node = args.nodes.data[id];
+        if (node.kind == 0ul)
+            return u64vec2(node.left, node.right) + 4ul * x;
+        Node child = args.nodes.data[uint(node.left)];
+        if (node.kind == 2ul) {
+            x += node.offset + rank / child.edges * node.stride;
+            rank %= child.edges;
+            id = uint(node.left);
+        } else if (rank < child.edges) {
+            id = uint(node.left);
+        } else {
+            rank -= child.edges;
+            id = uint(node.right);
+        }
+    }
+}
+
+// The continuation stack stores pending siblings or repeat tails. Discard
+// the oldest frame if a deep path fills it. After that retained suffix is
+// consumed, a rank seek recreates the omitted prefix of the stack.
+const uint cursor_frames = 8u;
+struct Frame {
+    uint id, rank;
+    uint64_t offset;
+};
+struct Cursor {
+    Frame pending[8];
+    uint end, size;
+    uint64_t affine_remaining, byte_stride;
+    u64vec2 edge;
+};
+
+void push_frame(inout Cursor cursor, uint id, uint rank, uint64_t offset) {
+    cursor.pending[cursor.end] = Frame(id, rank, offset);
+    cursor.end = (cursor.end + 1u) % cursor_frames;
+    cursor.size = min(cursor.size + 1u, cursor_frames);
+}
+
+void seek_edge(inout Cursor cursor, uint id, uint64_t x, uint64_t rank) {
+    for (;;) {
+        Node node = args.nodes.data[id];
+        if (node.kind == 0ul) {
+            cursor.affine_remaining = 1ul;
+            cursor.edge = u64vec2(node.left, node.right) + 4ul * x;
+            return;
+        }
+        Node child = args.nodes.data[uint(node.left)];
+        if (node.kind == 2ul) {
+            uint64_t turn = rank / child.edges;
+            uint64_t offset = x + node.offset + turn * node.stride;
+            if (child.kind == 0ul) {
+                // A repeated leaf yields an affine run. No further DAG
+                // traffic is needed until its final repetition.
+                cursor.affine_remaining = node.count - turn;
+                cursor.byte_stride = 4ul * node.stride;
+                cursor.edge = u64vec2(child.left, child.right) + 4ul * offset;
+                return;
+            }
+            if (turn + 1ul < node.count)
+                push_frame(cursor, id, uint((turn + 1ul) * child.edges), x);
+            x = offset;
+            rank %= child.edges;
+            id = uint(node.left);
+        } else if (rank < child.edges) {
+            push_frame(cursor, uint(node.right), 0u, x);
+            id = uint(node.left);
+        } else {
+            rank -= child.edges;
+            id = uint(node.right);
+        }
+    }
+}
+
+void next_edge(inout Cursor cursor, uint root, uint64_t x, uint64_t rank) {
+    if (cursor.affine_remaining > 1ul) {
+        --cursor.affine_remaining;
+        cursor.edge += cursor.byte_stride;
+    } else if (cursor.size != 0u) {
+        cursor.end = (cursor.end + cursor_frames - 1u) % cursor_frames;
+        --cursor.size;
+        Frame after = cursor.pending[cursor.end];
+        seek_edge(cursor, after.id, after.offset, after.rank);
+    } else {
+        // This covers both wraparound and a deeper-than-resident path.
+        seek_edge(cursor, root, x, rank);
+    }
+}
+
+// Skip all internal runs outside the selected worker's rank. The order
+// matches the host segment oracle, with the wraparound run at the end.
+void open_run(uint id, inout uint64_t k, out uint64_t start,
+              out uint64_t length, out uint64_t preceding_paths) {
+    Node root = args.nodes.data[id];
+    uint64_t internal_count = internal_segments(root);
+    start = 0ul;
+    preceding_paths = 0ul;
+    if (k >= internal_count) {
+        k -= internal_count;
+        preceding_paths = root.virtuals - 1ul;
+        start = root.edges - root.suffix;
+        length = root.prefix + root.suffix;
+        return;
+    }
+    for (;;) {
+        Node node = args.nodes.data[id];
+        Node left = args.nodes.data[uint(node.left)];
+        uint64_t on_left = internal_segments(left);
+        if (node.kind == 2ul) {
+            uint64_t bridge = left.suffix + left.prefix;
+            uint64_t period = on_left + segments(bridge);
+            uint64_t turn = k / period;
+            k %= period;
+            start += turn * left.edges;
+            preceding_paths += turn * left.virtuals;
+            if (k < on_left) {
+                id = uint(node.left);
+            } else {
+                k -= on_left;
+                preceding_paths += left.virtuals - 1ul;
+                start += left.edges - left.suffix;
+                length = bridge;
+                return;
+            }
+        } else if (k < on_left) {
+            id = uint(node.left);
+        } else {
+            k -= on_left;
+            Node right = args.nodes.data[uint(node.right)];
+            uint64_t bridge = left.suffix + right.prefix;
+            uint64_t between = left.virtuals != 0ul && right.virtuals != 0ul ? segments(bridge) : 0ul;
+            if (k < between) {
+                preceding_paths += left.virtuals - 1ul;
+                start += left.edges - left.suffix;
+                length = bridge;
+                return;
+            }
+            k -= between;
+            preceding_paths += left.virtuals;
+            start += left.edges;
+            id = uint(node.right);
+        }
+    }
+}
+
+void execute_segment(uint64_t worker) {
+    uint lo = 0u, hi = args.group_count;
+    while (lo < hi) {
+        uint mid = lo + (hi - lo) / 2u;
+        if (worker < args.groups.data[mid].end_worker)
+            hi = mid;
+        else
+            lo = mid + 1u;
+    }
+    Group group = args.groups.data[lo];
+    if (lo != 0u)
+        worker -= args.groups.data[lo - 1u].end_worker;
+    uint64_t ordinal = worker / group.width;
+    uint64_t x = worker % group.width;
+    if (group.direct_count != 0ul) {
+        if (args.stage_boundaries == 0u) {
+            uint index = uint(group.direct_index);
+            uint64_t first = args.direct_addresses.data[index] + 4ul * x;
+            uint value = Word(first).value;
+            for (uint i = 1u; i < uint(group.direct_count); ++i) {
+                uint64_t destination = args.direct_addresses.data[index + i] + 4ul * x;
+                uint old = Word(destination).value;
+                Word(destination).value = value;
+                value = old;
+            }
+            Word(first).value = value;
+        }
+        return;
+    }
+    if (direct_only != 0u)
+        return;
+    uint root_id = uint(group.root);
+    Node root = args.nodes.data[root_id];
+    uint64_t k = ordinal, start = 0ul, length = root.edges, preceding_paths = 0ul;
+    bool open_path = root.virtuals != 0ul;
+    if (open_path)
+        open_run(root_id, k, start, length, preceding_paths);
+    uint64_t count = segments(length);
+    bool paid = open_path ? k != 0ul : count > 1ul;
+    if (args.stage_boundaries != 0u && !paid)
+        return;
+    uint64_t begin = k * length / count;
+    uint64_t left = (k + 1ul) * length / count - begin;
+    uint64_t rank = (start + begin) % root.edges;
+    uint64_t scratch_address = args.scratch;
+    if (paid) {
+        scratch_address += 4ul * (group.scratch_begin +
+            (ordinal - preceding_paths - uint64_t(open_path)) * group.width + x);
+    }
+    if (args.stage_boundaries != 0u) {
+        Word(scratch_address).value = Word(edge_at(root_id, x, rank).x).value;
+        return;
+    }
+    if (left == 1ul) {
+        u64vec2 edge = edge_at(root_id, x, rank);
+        Word(edge.y).value = Word(paid ? scratch_address : edge.x).value;
+        return;
+    }
+    Cursor cursor;
+    cursor.size = 0u;
+    cursor.end = 0u;
+    seek_edge(cursor, root_id, x, rank);
+    uint value = Word(paid ? scratch_address : cursor.edge.x).value;
+    while (left > 1ul) {
+        uint old = Word(cursor.edge.y).value;
+        Word(cursor.edge.y).value = value;
+        value = old;
+        --left;
+        ++rank;
+        if (rank == root.edges)
+            rank = 0ul;
+        next_edge(cursor, root_id, x, rank);
+    }
+    Word(cursor.edge.y).value = value;
+}
+
+void main() {
+    uint64_t step = uint64_t(gl_NumWorkGroups.x) * 128ul;
+    for (uint64_t worker = gl_GlobalInvocationID.x; worker < args.workers; worker += step)
+        execute_segment(worker);
+}

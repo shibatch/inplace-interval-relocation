@@ -1,0 +1,123 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words {
+    uint data[];
+};
+layout(push_constant) uniform Rotation {
+    Words values;
+    Words heads;
+    uint words;
+    uint shift;
+    uint cycles;
+    uint cycle_length;
+    uint lanes;
+    uint positions;
+    uint chunks;
+    uint lane_tiles;
+    uint jump;
+    uint phase;
+    uint chunk_length;
+    uint tile_jump;
+} args;
+// 128 invocations are guaranteed by Vulkan core. The 8KiB tile allows more
+// resident groups than a 16KiB tile; its final word stores the shared origin.
+layout(local_size_x = 128) in;
+const uint tile_words = 2048u;
+shared uint tile[tile_words];
+
+uint read_value(uint index) {
+    return Words(uint64_t(args.values) + uint64_t(index) * 4ul).data[0];
+}
+void write_value(uint index, uint value) {
+    Words(uint64_t(args.values) + uint64_t(index) * 4ul).data[0] = value;
+}
+
+uint physical(uint position, uint seed) {
+    return uint((uint64_t(position) * uint64_t(args.shift)) %
+                uint64_t(args.words)) + seed;
+}
+uint add_mod(uint index, uint increment) {
+    // Avoid uint overflow, including buffers with more than 2^31 words.
+    return index >= args.words - increment
+        ? index - (args.words - increment) : index + increment;
+}
+void main() {
+    if (args.chunks == 1u) {
+        // Disjoint complete cycles need only one saved register per lane.
+        for (uint seed = gl_GlobalInvocationID.x; seed < args.cycles;
+             seed += gl_NumWorkGroups.x * gl_WorkGroupSize.x) {
+            uint index = seed;
+            uint saved = read_value(index);
+            for (uint position = 1u; position < args.cycle_length; ++position) {
+                uint next = add_mod(index, args.shift);
+                write_value(index, read_value(next));
+                index = next;
+            }
+            write_value(index, saved);
+        }
+        return;
+    }
+    uint group = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
+    if (group >= args.chunks * args.lane_tiles) return;
+    uint chunk = group / args.lane_tiles;
+    uint seed = (group % args.lane_tiles) * args.lanes +
+                gl_LocalInvocationID.x % args.lanes;
+    // A single remainder per group establishes the physical chunk origin.
+    // All remaining indices are bounded modular additions.
+    if (gl_LocalInvocationID.x == 0u)
+        tile[tile_words - 1u] = physical(chunk * args.chunk_length, 0u);
+    barrier();
+    if (args.phase == 0u) {
+        if (gl_LocalInvocationID.x < args.lanes && seed < args.cycles)
+            args.heads.data[chunk * args.cycles + seed] =
+                read_value(tile[tile_words - 1u] + seed);
+        return;
+    }
+    uint within = gl_LocalInvocationID.x / args.lanes;
+    uint offset = 0u;
+    uint delta = args.shift;
+    for (uint mask = 1u; mask < gl_WorkGroupSize.x; mask <<= 1u) {
+        if ((within & mask) != 0u) offset = add_mod(offset, delta);
+        delta = add_mod(delta, delta);
+    }
+    uint first = add_mod(tile[tile_words - 1u], offset) + min(seed, args.cycles - 1u);
+    uint position_stride = gl_WorkGroupSize.x / args.lanes;
+    uint chunk_begin = chunk * args.chunk_length;
+    uint chunk_end = chunk_begin + min(args.chunk_length,
+                                       args.cycle_length - chunk_begin);
+    uint next_chunk = chunk + 1u == args.chunks ? 0u : chunk + 1u;
+    // Scratch bounds the number of groups, not the payload they can handle.
+    // Each group streams its own disjoint chunk through bounded shared tiles.
+    for (uint begin = chunk_begin; begin < chunk_end;) {
+        uint positions = min(args.positions, chunk_end - begin);
+        uint payload_words = positions * args.lanes;
+        uint position = begin + within;
+        uint index = first;
+        for (uint i = gl_LocalInvocationID.x; i < payload_words;
+             i += gl_WorkGroupSize.x) {
+            uint value = 0u;
+            if (seed < args.cycles && position < chunk_end) {
+                value = position + 1u == chunk_end
+                    ? args.heads.data[next_chunk * args.cycles + min(seed, args.cycles - 1u)]
+                    : read_value(add_mod(index, args.shift));
+            }
+            tile[i] = value;
+            position += position_stride;
+            index = add_mod(index, args.jump);
+        }
+        // Read the entire input tile before any output may overwrite it.
+        barrier();
+        index = first;
+        for (uint i = gl_LocalInvocationID.x; i < payload_words;
+             i += gl_WorkGroupSize.x) {
+            if (seed < args.cycles) write_value(index, tile[i]);
+            index = add_mod(index, args.jump);
+        }
+        // Every shared reader must finish before the next tile replaces it.
+        barrier();
+        first = add_mod(first, args.tile_jump);
+        begin += positions;
+    }
+}

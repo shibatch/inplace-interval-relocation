@@ -1,0 +1,132 @@
+#pragma once
+
+#include "compressed_relocation.hpp"
+
+#include <vulkan/vulkan.hpp>
+
+#include <array>
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace relocation_vk {
+
+class Device;
+
+class Buffer {
+  friend class Device;
+  friend class Encoder;
+  vk::UniqueDeviceMemory memory_;
+  vk::UniqueBuffer buffer_;
+  const Device *owner_ = nullptr;
+  vk::DeviceAddress address_ = 0;
+  vk::DeviceSize size_ = 0;
+
+public:
+  Buffer() = default;
+  Buffer(Buffer &&) noexcept = default;
+  Buffer &operator=(Buffer &&other) noexcept;
+  Buffer(const Buffer &) = delete;
+  Buffer &operator=(const Buffer &) = delete;
+  vk::Buffer handle() const { return *buffer_; }
+  vk::DeviceAddress address() const { return address_; }
+  vk::DeviceSize size() const { return size_; }
+};
+
+struct Slice {
+  const Buffer *buffer = nullptr;
+  vk::DeviceSize offset = 0, size = 0;
+  Slice() = default;
+  explicit Slice(const Buffer &value) : buffer(&value), size(value.size()) {}
+  Slice(const Buffer &value, vk::DeviceSize first, vk::DeviceSize bytes)
+      : buffer(&value), offset(first), size(bytes) {}
+};
+
+struct Counts {
+  std::uint64_t managed_bytes = 0, scratch_writes = 0, peak_scratch = 0;
+  std::uint64_t logical_transfers = 0, dag_workers = 0, metadata_bytes = 0;
+  std::size_t copy_commands = 0, copy_regions = 0, dispatches = 0, barriers = 0;
+  std::size_t chain_dispatches = 0;
+  std::size_t movement_commands() const { return copy_commands + dispatches; }
+};
+
+class Batch {
+  friend class Device;
+  friend class Encoder;
+  const Device *owner_ = nullptr;
+  Buffer metadata_;
+  vk::UniqueQueryPool timestamps_;
+  vk::UniqueFence fence_;
+  vk::UniqueCommandBuffer command_;
+  Counts counts_;
+  std::chrono::steady_clock::time_point completed_at_{};
+
+public:
+  Batch() = default;
+  Batch(Batch &&) noexcept = default;
+  Batch &operator=(Batch &&) = delete;
+  Batch(const Batch &) = delete;
+  Batch &operator=(const Batch &) = delete;
+  const Counts &counts() const { return counts_; }
+  auto completed_at() const { return completed_at_; }
+};
+
+struct DeviceInfo {
+  std::string name, driver, driver_info;
+  std::uint32_t vendor = 0, api_version = 0, timestamp_bits = 0;
+  std::uint64_t device_heap_bytes = 0;
+  double timestamp_period = 0;
+};
+
+class Device {
+public:
+  // A device and each of its buffers must outlive any recorded batch using
+  // them. The device object, queue and its helpers require external host
+  // synchronization. Distinct logical backings must be physically disjoint.
+  explicit Device(std::uint32_t index = 0);
+  static std::vector<std::string> devices();
+  const DeviceInfo &info() const { return info_; }
+  Buffer buffer(vk::DeviceSize bytes);
+  void upload(Slice, const void *data);
+  void download(Slice, void *data);
+  CompressedRelocation plan(std::span<const Move>, std::span<const Slice>) const;
+
+  Batch record(const CompressedRelocation &, const CompressedRelocationPartition &,
+               std::span<const Slice> backings, Slice scratch = {});
+  Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);
+  Batch record_rotation(std::span<const Move>, std::span<const Slice>, Slice scratch);
+  // Submits and waits for completion. If supported, returns GPU milliseconds.
+  std::optional<double> execute(Batch &);
+
+private:
+  friend class Encoder;
+  struct Pipeline {
+    vk::UniquePipelineLayout layout;
+    vk::UniquePipeline program;
+  };
+  enum class Shader { dag, direct, move, chain, rotate };
+  Buffer allocate(vk::DeviceSize, bool host);
+  void validate(Slice slice) const;
+  void validate_backings(std::span<const Slice>, Slice scratch = {}) const;
+  void transfer(Slice, void *host, bool upload);
+  vk::UniqueCommandBuffer command();
+  void submit(vk::CommandBuffer command, vk::Fence fence);
+  Batch begin_batch();
+  void end_batch(Batch &batch);
+  const Pipeline &pipeline(Shader);
+
+  vk::UniqueInstance instance_;
+  vk::PhysicalDevice physical_;
+  vk::UniqueDevice device_;
+  vk::Queue queue_;
+  vk::UniqueCommandPool commands_;
+  std::array<Pipeline, 5> pipelines_;
+  Buffer staging_;
+  std::uint32_t queue_family_ = 0, dispatch_limit_ = 0, dispatch_y_ = 0;
+  std::uint64_t allocation_limit_ = 0;
+  bool split_driver_ = false;
+  DeviceInfo info_;
+};
+
+} // namespace relocation_vk

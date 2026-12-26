@@ -1,0 +1,79 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
+    uint value;
+};
+layout(push_constant) uniform Move {
+    uint64_t src;
+    uint64_t dst;
+    uint64_t scratch;
+    uint64_t words;
+    uint64_t delta;
+    uint64_t tile;
+    uint phase;
+} args;
+layout(local_size_x = 128) in;
+
+// Traverse right shifts backwards so that both directions have the same
+// dependency order. Form a full device address before each scalar access.
+uint64_t offset_bytes(uint64_t i) {
+    return 4ul * (args.dst > args.src ? args.words - 1ul - i : i);
+}
+
+// Each invocation loads several consecutive stripes before synchronization.
+// Keep the shared-memory footprint at 8 KiB per workgroup.
+const uint stripe_words = 2048u;
+shared uint stripe[stripe_words];
+
+void main() {
+    if (args.tile == 0ul) {
+        // Residue chains are disjoint. Visit each chain in the direction
+        // which consumes a source word before the overlapping write.
+        for (uint64_t chain = gl_GlobalInvocationID.x; chain < args.delta;
+             chain += uint64_t(gl_NumWorkGroups.x) * 128ul) {
+            for (uint64_t i = chain; i < args.words; i += args.delta) {
+                uint64_t offset = offset_bytes(i);
+                uint value = Word(args.src + offset).value;
+                Word(args.dst + offset).value = value;
+            }
+        }
+        return;
+    }
+    uint lane = gl_LocalInvocationID.x;
+    uint64_t boundaries = (args.words - 1ul) / args.tile;
+    if (args.phase == 0u) {
+        // Save the trailing delta words of each complete non-final tile.
+        for (uint64_t j = gl_GlobalInvocationID.x; j < boundaries * args.delta;
+             j += uint64_t(gl_NumWorkGroups.x) * 128ul) {
+            uint64_t i = (j / args.delta + 1ul) * args.tile - args.delta + j % args.delta;
+            Word(args.scratch + 4ul * j).value = Word(args.src + offset_bytes(i)).value;
+        }
+        return;
+    }
+
+    for (uint64_t t = gl_WorkGroupID.x; t <= boundaries; t += gl_NumWorkGroups.x) {
+        uint64_t begin = t * args.tile;
+        uint64_t end = min(begin + args.tile, args.words);
+        uint64_t saved = t == boundaries ? end : end - args.delta;
+        for (uint64_t base = begin; base < end; base += uint64_t(stripe_words)) {
+            uint count = uint(min(end - base, uint64_t(stripe_words)));
+            for (uint j = lane; j < count; j += gl_WorkGroupSize.x) {
+                uint64_t i = base + j;
+                if (i >= saved)
+                    stripe[j] = Word(args.scratch + 4ul * (t * args.delta + (i - saved))).value;
+                else
+                    stripe[j] = Word(args.src + offset_bytes(i)).value;
+            }
+            // Neighboring workgroups read their saved boundaries. The
+            // in-dispatch ordering here only covers this workgroup's tile.
+            groupMemoryBarrier();
+            barrier();
+            for (uint j = lane; j < count; j += gl_WorkGroupSize.x)
+                Word(args.dst + offset_bytes(base + j)).value = stripe[j];
+            groupMemoryBarrier();
+            barrier();
+        }
+    }
+}

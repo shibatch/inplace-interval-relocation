@@ -2,7 +2,7 @@
 
 Move several byte ranges within one buffer. Each move reads the original contents, even when another move overwrites its source. Bytes outside the destinations keep their values.
 
-[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Benchmarks](#benchmarks)
+[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Benchmarks](#benchmarks) · [Vulkan](#vulkan)
 
 ## Quick start
 
@@ -24,6 +24,33 @@ int main() {
 ```
 
 Run `make && ./example` to try this example and a larger swap. Run `make test` to check the implementation.
+
+## Vulkan
+
+The optional [Vulkan sample](vulkan/README.md) implements GPU relocation with a reusable planner and an explicit scratch grant. Build it separately with CMake, Vulkan 1.2, and a C++20 compiler.
+
+These totals are medians from planning through fence completion. Auto and DAG have up to 1 MiB of scratch and a total write-amplification limit of 2. Full takes a separate snapshot of the entire managed layout. See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for all layouts, timings, and write counts.
+
+<!-- vulkan:start -->
+
+| GPU | Layout | Auto route | Auto (ms) | DAG (ms) | Full (ms) | Auto WA |
+| --- | --- | --- | --- | --- | --- | --- |
+| RTX 5060 Ti | Equal swap | dag | 1.362 | 1.346 | 1.626 | 1.000000 |
+| RTX 5060 Ti | Fibonacci swap | reuse | 1.111 | 49.007 | 3.355 | 1.634295 |
+| RTX 5060 Ti | Coprime rotation | snapshot | 0.376 | 2.037 | 0.744 | 1.500000 |
+| RTX 5060 Ti | Random 1024 | reuse | 53.879 | 6,077.818 | 50.612 | 1.461504 |
+| RTX 5060 Ti | Capture-254 | waves | 33.396 | 7,302.630 | 46.014 | 1.000000 |
+| RTX 5060 Ti | Capture-261 | waves | 24.122 | 4,502.614 | 45.197 | 1.000000 |
+| RTX 5060 Ti | Capture-109 | waves | 22.291 | 2,559.272 | 45.081 | 1.000000 |
+| Arc A770 | Equal swap | dag | 4.094 | 4.087 | 3.868 | 1.000000 |
+| Arc A770 | Fibonacci swap | reuse | 1.744 | 54.447 | 2.096 | 1.634295 |
+| Arc A770 | Coprime rotation | snapshot | 0.872 | 5.056 | 1.174 | 1.500000 |
+| Arc A770 | Random 1024 | reuse | 98.318 | 1,192.576 | 77.597 | 1.461504 |
+| Arc A770 | Capture-254 | waves | 77.620 | 7,819.839 | 56.339 | 1.000000 |
+| Arc A770 | Capture-261 | waves | 59.739 | 5,325.601 | 55.455 | 1.000000 |
+| Arc A770 | Capture-109 | waves | 43.716 | 2,936.522 | 57.738 | 1.000000 |
+
+<!-- vulkan:end -->
 
 ## Use in your project
 
