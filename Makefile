@@ -16,10 +16,10 @@ test: test_relocate
 	./test_relocate
 
 bench: bench_relocate
-	./bench_relocate
+	./bench_relocate --first-return-builtin
 
 bench-paper: bench_relocate
-	$(PYTHON) bench_paper.py
+	$(PYTHON) bench_paper.py --first-return --paper-policy
 
 clean:
 	$(RM) test_relocate bench_relocate

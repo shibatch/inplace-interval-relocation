@@ -5,7 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !defined(__STDC_NO_THREADS__)
+#if !defined(IR_NO_THREADS) && !defined(__STDC_NO_THREADS__)
+#define IR_THREADS 1
 #include <threads.h>
 #endif
 
@@ -37,10 +38,19 @@ typedef struct {
 enum node_kind { LEAF, CONCAT, REPEAT };
 
 typedef struct {
+    size_t first_src, low, high, lanes;
+    size_t forward, backward;
+} copy_shape;
+
+typedef struct {
     enum node_kind kind;
     size_t edges, depth;
     size_t real_prefix, real_suffix, longest_real;
     size_t virtual_edges;
+    size_t bulk_width;
+    copy_shape copy;
+    size_t first_src, first_dst, last_src, last_dst;
+    bool first_virtual;
     union {
         ir_move leaf;
         struct { size_t first, second; } concat;
@@ -56,18 +66,32 @@ typedef struct {
     size_t base, left, right;
 } rotation;
 
+typedef struct {
+    size_t base, period, forward, cycle_width;
+} modular_layout;
+
 struct ir_plan {
     size_t buffer_size;
     bool parallel;
+    bool first_return, partial, terminal;
     ir_parallel_stats parallel_stats;
     ir_move direct;
     rotation rotate;
+    modular_layout bulk;
     ir_move *wave_copies;
     size_t wave_copy_count, wave_count;
     node *nodes;
     size_t node_count, node_capacity, depth;
     group *groups;
     size_t group_count;
+    group *active;
+    size_t active_count;
+};
+
+struct ir_staged_plan {
+    ir_plan **stages;
+    size_t buffer_size, capacity, depth;
+    ir_stage_stats stats;
 };
 
 static void *array_alloc(size_t count, size_t item_size)
@@ -85,6 +109,60 @@ static size_t min_size(size_t a, size_t b)
 static size_t max_size(size_t a, size_t b)
 {
     return a > b ? a : b;
+}
+
+static size_t ceil_div(size_t n, size_t d)
+{
+    return n / d + (n % d != 0);
+}
+
+static size_t repeat_offset(const node *n, size_t repetition)
+{
+    size_t distance = repetition * n->as.repeat.stride;
+    return n->as.repeat.descending ? n->as.repeat.start - distance
+                                  : n->as.repeat.start + distance;
+}
+
+static bool matching_step(size_t a, size_t b)
+{
+    return !a || !b || a == b;
+}
+
+/* Offsets translate every vertex in a node equally. lanes is the number of
+ * consecutive offsets starting at zero that fit all original leaf ranges.
+ * A zero lane count leaves execution to the normal DAG traversal. */
+static copy_shape summarize_copies(const ir_plan *plan, const node *n)
+{
+    if (n->virtual_edges)
+        return (copy_shape){ 0 };
+    if (n->kind == LEAF) {
+        ir_move move = n->as.leaf;
+        size_t low = min_size(move.src, move.dst), high = max_size(move.src, move.dst);
+        size_t step = high - low;
+        return (copy_shape){ move.src, low, high, move.length,
+                             move.dst > move.src ? step : 0, move.dst < move.src ? step : 0 };
+    }
+    if (n->kind == CONCAT) {
+        copy_shape a = plan->nodes[n->as.concat.first].copy;
+        copy_shape b = plan->nodes[n->as.concat.second].copy;
+        if (!a.lanes || !b.lanes || !matching_step(a.forward, b.forward) ||
+            !matching_step(a.backward, b.backward))
+            return (copy_shape){ 0 };
+        return (copy_shape){ a.first_src, min_size(a.low, b.low), max_size(a.high, b.high),
+                             min_size(a.lanes, b.lanes), max_size(a.forward, b.forward),
+                             max_size(a.backward, b.backward) };
+    }
+    const node *child = &plan->nodes[n->as.repeat.child];
+    copy_shape shape = child->copy;
+    size_t first = n->as.repeat.start, last = repeat_offset(n, n->edges / child->edges - 1);
+    size_t high = max_size(first, last);
+    if (high >= shape.lanes)
+        return (copy_shape){ 0 };
+    shape.first_src += first;
+    shape.low += min_size(first, last);
+    shape.high += high;
+    shape.lanes -= high;
+    return shape;
 }
 
 static void sift_range(range *ranges, size_t count, size_t root)
@@ -215,9 +293,14 @@ static void plan_reverse_waves(ir_plan *plan, const ir_move *moves,
      * create a bulk copy, so keep those paths in the compressed plan. */
     if (terminal_bytes <= sizeof(size_t))
         return;
-    size_t longest = longest_open_path(plan);
-    if (!longest || longest > reverse_wave_limit(count, plan->node_count + plan->group_count))
-        return;
+    size_t limit = reverse_wave_limit(count, plan->node_count + plan->group_count + plan->active_count);
+    size_t longest = 0;
+    if (!plan->active_count) {
+        longest = longest_open_path(plan);
+        if (!longest || longest > limit)
+            return;
+        limit = longest;
+    }
     /* The disjoint frontiers can collectively be split at most once per
      * destination endpoint. Each frontier fits in this bound. */
     size_t capacity = terminal_count + 2 * count;
@@ -237,7 +320,7 @@ static void plan_reverse_waves(ir_plan *plan, const ir_move *moves,
             size_t start = f.start > d.start ? f.start : d.start;
             size_t end = min_size(f.end, d.end);
             if (start < end) {
-                if (waves == longest)
+                if (waves == limit)
                     goto done;
                 size_t src = moves[d.label].src + (start - d.start);
                 size_t length = end - start;
@@ -270,7 +353,7 @@ static void plan_reverse_waves(ir_plan *plan, const ir_move *moves,
         next = old_frontier;
     }
 
-    if (waves != longest)
+    if (longest && waves != longest)
         goto done;
     size_t volume = 0;
     for (size_t i = 0; i < count; ++i)
@@ -278,9 +361,16 @@ static void plan_reverse_waves(ir_plan *plan, const ir_move *moves,
     if (covered == volume) {
         free(plan->nodes);
         free(plan->groups);
+        free(plan->active);
         plan->nodes = NULL;
         plan->groups = NULL;
+        plan->active = NULL;
+        plan->active_count = 0;
         plan->node_count = plan->node_capacity = plan->depth = plan->group_count = 0;
+    } else if (plan->first_return) {
+        /* A surviving first-return path can include edges from a wave.
+         * Replace the whole stage only when waves cover every move. */
+        goto done;
     }
     plan->wave_copies = copies;
     plan->wave_copy_count = used;
@@ -318,6 +408,31 @@ static size_t add_node(ir_plan *plan, node value)
         if (!nodes)
             return NONE;
         plan->nodes = nodes;
+    }
+    value.copy = summarize_copies(plan, &value);
+    if (!value.copy.forward || !value.copy.backward)
+        value.bulk_width = max_size(value.copy.forward, value.copy.backward);
+    if (value.kind == LEAF) {
+        value.first_src = value.last_src = value.as.leaf.src;
+        value.first_dst = value.last_dst = value.as.leaf.dst;
+        value.first_virtual = value.virtual_edges != 0;
+    } else if (value.kind == CONCAT) {
+        const node *first = &plan->nodes[value.as.concat.first];
+        const node *last = &plan->nodes[value.as.concat.second];
+        value.first_src = first->first_src;
+        value.first_dst = first->first_dst;
+        value.last_src = last->last_src;
+        value.last_dst = last->last_dst;
+        value.first_virtual = first->first_virtual;
+    } else {
+        const node *child = &plan->nodes[value.as.repeat.child];
+        size_t first = value.as.repeat.start;
+        size_t last = repeat_offset(&value, value.edges / child->edges - 1);
+        value.first_src = child->first_src + first;
+        value.first_dst = child->first_dst + first;
+        value.last_src = child->last_src + last;
+        value.last_dst = child->last_dst + last;
+        value.first_virtual = child->first_virtual;
     }
     /* Section 6.3's run summary. Slice offsets preserve real/virtual flags. */
     if (!value.virtual_edges) {
@@ -402,7 +517,8 @@ static void insert_after(label *labels, enum row row, size_t *tail, size_t at, s
         *tail = id;
 }
 
-static bool contract_phase(ir_plan *plan, label *labels, size_t tails[2], enum row row)
+static bool contract_phase(ir_plan *plan, label *labels, size_t tails[2], enum row row,
+                           size_t *active, size_t threshold)
 {
     enum row other = row == SOURCE ? DESTINATION : SOURCE;
     size_t winner = tails[row];
@@ -415,6 +531,8 @@ static bool contract_phase(ir_plan *plan, label *labels, size_t tails[2], enum r
     if (pass_width < width) {
         /* Full passes restore the opposite row's order. */
         size_t passes = (width - 1) / pass_width;
+        if (threshold)
+            passes = min_size(passes, ceil_div(*active - threshold, pass_width));
         size_t end = width;
         for (size_t i = tails[other]; i != winner; i = labels[i].links[other].prev) {
             end -= labels[i].width;
@@ -423,12 +541,14 @@ static bool contract_phase(ir_plan *plan, label *labels, size_t tails[2], enum r
                 return false;
         }
         labels[winner].width -= passes * pass_width;
+        *active -= passes * pass_width;
     }
 
     /* At most one partial pass remains in this phase. */
-    while (labels[winner].width > labels[tails[other]].width) {
+    while (*active > threshold && labels[winner].width > labels[tails[other]].width) {
         size_t loser = tails[other];
         labels[winner].width -= labels[loser].width;
+        *active -= labels[loser].width;
         if (!extend_path(plan, &labels[loser], &labels[winner], row, labels[winner].width, 0, 1))
             return false;
         remove_label(labels, other, &tails[other], loser);
@@ -437,7 +557,7 @@ static bool contract_phase(ir_plan *plan, label *labels, size_t tails[2], enum r
     return true;
 }
 
-static ir_status reduce(ir_plan *plan, label *labels, size_t count)
+static ir_status reduce(ir_plan *plan, label *labels, size_t count, size_t threshold)
 {
     range *order = array_alloc(count, sizeof(*order));
     plan->groups = array_alloc(count, sizeof(*plan->groups));
@@ -460,7 +580,9 @@ static ir_status reduce(ir_plan *plan, label *labels, size_t count)
         tails[row] = order[count - 1].label;
     }
     free(order);
+    size_t active = 0;
     for (size_t i = 0; i < count; ++i) {
+        active += labels[i].width;
         labels[i].path = add_node(plan, (node){
             .kind = LEAF, .edges = 1, .depth = 1,
             .virtual_edges = labels[i].virtual_edge, .as.leaf = labels[i].move
@@ -470,13 +592,15 @@ static ir_status reduce(ir_plan *plan, label *labels, size_t count)
     }
 
     /* Both rows cover the same active prefix. Physical addresses live in leaves. */
-    while (tails[SOURCE] != NONE) {
+    while (active > threshold) {
         size_t a = tails[SOURCE], b = tails[DESTINATION];
         if (a == b) {
             plan->groups[plan->group_count++] = (group){ labels[a].width, labels[a].path };
+            active -= labels[a].width;
             remove_label(labels, SOURCE, &tails[SOURCE], a);
             remove_label(labels, DESTINATION, &tails[DESTINATION], a);
         } else if (labels[a].width == labels[b].width) {
+            active -= labels[a].width;
             labels[b].path = concat(plan, labels[b].path, labels[a].path);
             if (labels[b].path == NONE)
                 return IR_NOMEM;
@@ -486,14 +610,22 @@ static ir_status reduce(ir_plan *plan, label *labels, size_t count)
             remove_label(labels, DESTINATION, &tails[DESTINATION], a);
         } else {
             enum row winner = labels[a].width > labels[b].width ? SOURCE : DESTINATION;
-            if (!contract_phase(plan, labels, tails, winner))
+            if (!contract_phase(plan, labels, tails, winner, &active, threshold))
                 return IR_NOMEM;
         }
+    }
+    if (active) {
+        plan->active = array_alloc(count - plan->group_count, sizeof(*plan->active));
+        if (!plan->active)
+            return IR_NOMEM;
+        for (size_t i = tails[SOURCE]; i != NONE; i = labels[i].links[SOURCE].prev)
+            plan->active[plan->active_count++] = (group){ labels[i].width, labels[i].path };
     }
     return IR_OK;
 }
 
-static ir_status build_plan(ir_plan *plan, const ir_move *moves, size_t count)
+static ir_status build_plan(ir_plan *plan, const ir_move *moves, size_t count,
+                             size_t threshold, size_t final_threshold, bool lower_waves)
 {
     if (count > (size_t)PTRDIFF_MAX / (8 * sizeof(range)))
         return IR_NOMEM;
@@ -504,7 +636,8 @@ static ir_status build_plan(ir_plan *plan, const ir_move *moves, size_t count)
             move.dst > plan->buffer_size - move.length)
             return IR_INVALID;
     }
-    if (count == 1 && !plan->parallel) {
+    bool shortcut = !plan->parallel && !plan->first_return;
+    if (count == 1 && shortcut) {
         if (moves[0].src != moves[0].dst)
             plan->direct = moves[0];
         return IR_OK;
@@ -539,16 +672,17 @@ static ir_status build_plan(ir_plan *plan, const ir_move *moves, size_t count)
     status = IR_OK;
     if (!real)
         goto done;
-    if (real == 1 && !plan->parallel) {
+    if (real == 1 && shortcut) {
         plan->direct = moves[src[0].label];
         goto done;
     }
-    if (!plan->parallel && IR_ROTATION_FAST_PATH && real == 2 &&
+    if (shortcut && IR_ROTATION_FAST_PATH && real == 2 &&
         find_rotation(moves[src[0].label], moves[src[1].label], &plan->rotate))
         goto done;
 
     size_t ns = difference(src, dst, real, src_only);
     size_t nd = difference(dst, src, real, dst_only);
+    plan->partial = nd != 0;
     /* Each virtual label consumes at least one of the two remaining pieces. */
     labels = array_alloc(real + ns + nd, sizeof(*labels));
     if (!labels) {
@@ -579,14 +713,42 @@ static ir_status build_plan(ir_plan *plan, const ir_move *moves, size_t count)
             used_s = 0;
         }
     }
-    status = reduce(plan, labels, used);
+    status = reduce(plan, labels, used, plan->partial ? final_threshold : threshold);
     free(labels);
-    if (status == IR_OK && !plan->parallel)
+    if (status == IR_OK && lower_waves)
         plan_reverse_waves(plan, moves, dst, real, dst_only, nd);
 
 done:
     free(ranges);
     return status;
+}
+
+/* Certify a complete modular rotation using the bounds of the closed groups.
+ * Every edge must be congruent to the same translation, and the disjoint
+ * groups must cover the whole address interval. */
+static modular_layout find_modular_layout(const ir_plan *plan)
+{
+    size_t low = SIZE_MAX, high = 0, forward = 0, backward = 0, volume = 0;
+    for (size_t i = 0; i < plan->group_count; ++i) {
+        group g = plan->groups[i];
+        const node *root = &plan->nodes[g.path];
+        copy_shape shape = root->copy;
+        if (g.width > shape.lanes || !matching_step(forward, shape.forward) ||
+            !matching_step(backward, shape.backward))
+            return (modular_layout){ 0 };
+        low = min_size(low, shape.low);
+        high = max_size(high, shape.high + (g.width - 1));
+        forward = max_size(forward, shape.forward);
+        backward = max_size(backward, shape.backward);
+        volume += root->edges * g.width;
+    }
+    if (!forward || !backward || forward > SIZE_MAX - backward)
+        return (modular_layout){ 0 };
+    size_t period = forward + backward;
+    if (volume != period || high - low != period - 1)
+        return (modular_layout){ 0 };
+    size_t orbit = plan->nodes[plan->groups[0].path].edges;
+    return (modular_layout){ low, period, forward, period / orbit };
 }
 
 static ir_status build(ir_plan **out, size_t buffer_size, const ir_move *moves, size_t count,
@@ -603,11 +765,12 @@ static ir_status build(ir_plan **out, size_t buffer_size, const ir_move *moves, 
     plan->buffer_size = buffer_size;
     plan->parallel = parallel;
 
-    ir_status status = count ? build_plan(plan, moves, count) : IR_OK;
+    ir_status status = count ? build_plan(plan, moves, count, 0, 0, !parallel) : IR_OK;
     if (status != IR_OK) {
         ir_plan_destroy(plan);
         return status;
     }
+    plan->bulk = find_modular_layout(plan);
     if (parallel) {
         size_t longest = longest_open_path(plan);
         for (size_t i = 0; i < plan->group_count; ++i) {
@@ -639,8 +802,183 @@ void ir_plan_destroy(ir_plan *plan)
         free(plan->wave_copies);
         free(plan->nodes);
         free(plan->groups);
+        free(plan->active);
         free(plan);
     }
+}
+
+static void add_count(ir_stage_stats *stats, uintmax_t *total, uintmax_t n, uintmax_t width)
+{
+    if (width && n > (UINTMAX_MAX - *total) / width) {
+        *total = UINTMAX_MAX;
+        stats->counts_saturated = 1;
+    } else {
+        *total += n * width;
+    }
+}
+
+static void count_stage(ir_staged_plan *plan, const ir_plan *stage, size_t unit)
+{
+    ir_stage_stats *stats = &plan->stats;
+    add_count(stats, &stats->records, stage->wave_copy_count, 1);
+    add_count(stats, &stats->managed_ranges, stage->wave_copy_count, 1);
+    stats->waves += stage->wave_count;
+    for (size_t i = 0; i < stage->wave_copy_count; ++i)
+        add_count(stats, &stats->managed_writes, stage->wave_copies[i].length, 1);
+    add_count(stats, &stats->records, stage->node_count + stage->group_count + stage->active_count, 1);
+    stats->cycle_groups += stage->group_count;
+    for (size_t i = 0; i < stage->group_count; ++i) {
+        group g = stage->groups[i];
+        const node *path = &stage->nodes[g.path];
+        size_t real = path->edges - path->virtual_edges;
+        add_count(stats, &stats->managed_writes, real, g.width);
+        add_count(stats, &stats->managed_ranges, real, g.width / unit);
+    }
+    for (size_t i = 0; i < stage->active_count; ++i) {
+        group g = stage->active[i];
+        const node *path = &stage->nodes[g.path];
+        if (!stage->terminal && path->edges == 1)
+            continue;
+        size_t slices = stage->terminal ? 1 : ceil_div(g.width, plan->capacity);
+        size_t width = min_size(g.width, plan->capacity);
+        size_t real = path->edges - path->virtual_edges;
+        add_count(stats, &stats->scratch_saves, slices, 1);
+        add_count(stats, &stats->scratch_writes, g.width, 1);
+        add_count(stats, &stats->managed_writes, real, g.width);
+        add_count(stats, &stats->managed_ranges, real, slices);
+        if (stage->terminal)
+            stats->final_snapshot_bytes += g.width;
+        else
+            stats->peak_scratch_bytes = max_size(stats->peak_scratch_bytes, width);
+    }
+    if (stage->terminal) {
+        stats->active_paths = stage->active_count;
+        stats->peak_scratch_bytes = max_size(stats->peak_scratch_bytes, stats->final_snapshot_bytes);
+    }
+}
+
+void ir_staged_plan_destroy(ir_staged_plan *plan)
+{
+    if (plan) {
+        for (size_t i = 0; i < plan->stats.stages; ++i)
+            ir_plan_destroy(plan->stages[i]);
+        free(plan->stages);
+        free(plan);
+    }
+}
+
+static ir_status build_staged(ir_staged_plan **out, size_t buffer_size,
+                              const ir_move *moves, size_t count,
+                              const ir_stage_options *options, bool lower_waves)
+{
+    if (!out)
+        return IR_INVALID;
+    *out = NULL;
+    if (!options || !options->unit_bytes || (count && !moves) ||
+        (options->threshold_count && !options->thresholds))
+        return IR_INVALID;
+    if (count > (size_t)PTRDIFF_MAX / (8 * sizeof(range)))
+        return IR_NOMEM;
+    size_t unit = options->unit_bytes;
+    size_t capacity = options->scratch_bytes - options->scratch_bytes % unit;
+    size_t intermediate = capacity ? options->threshold_count : 0;
+    if (intermediate >= SIZE_MAX / sizeof(ir_plan *))
+        return IR_NOMEM;
+    size_t previous = 0;
+    for (size_t i = 0; i < intermediate; ++i) {
+        size_t threshold = options->thresholds[i];
+        if (threshold % unit || threshold <= capacity || (i && threshold >= previous))
+            return IR_INVALID;
+        previous = threshold;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (moves[i].src % unit || moves[i].dst % unit || moves[i].length % unit)
+            return IR_INVALID;
+    }
+
+    ir_staged_plan *plan = calloc(1, sizeof(*plan));
+    if (!plan)
+        return IR_NOMEM;
+    plan->buffer_size = buffer_size;
+    plan->capacity = capacity;
+    plan->stages = array_alloc(intermediate + 1, sizeof(*plan->stages));
+    ir_move *residual = NULL;
+    ir_status status = IR_NOMEM;
+    if (!plan->stages)
+        goto fail;
+
+    const ir_move *input = moves;
+    size_t input_count = count;
+    for (size_t i = 0; i <= intermediate; ++i) {
+        ir_plan *stage = calloc(1, sizeof(*stage));
+        if (!stage) {
+            status = IR_NOMEM;
+            goto fail;
+        }
+        plan->stages[plan->stats.stages++] = stage;
+        stage->first_return = true;
+        stage->buffer_size = buffer_size;
+        stage->terminal = i == intermediate;
+        size_t threshold = stage->terminal ? capacity : options->thresholds[i];
+        status = input_count ? build_plan(stage, input, input_count, threshold, capacity, lower_waves) : IR_OK;
+        if (status != IR_OK)
+            goto fail;
+        if (!i) {
+            for (size_t j = 0; j < count; ++j) {
+                if (moves[j].src != moves[j].dst)
+                    plan->stats.moved_bytes += moves[j].length;
+            }
+        }
+        stage->terminal |= stage->partial;
+        plan->depth = max_size(plan->depth, stage->depth);
+        count_stage(plan, stage, unit);
+        if (stage->terminal || !stage->active_count)
+            break;
+        if (!residual) {
+            residual = array_alloc(stage->active_count, sizeof(*residual));
+            if (!residual) {
+                status = IR_NOMEM;
+                goto fail;
+            }
+        }
+        input_count = 0;
+        for (size_t j = 0; j < stage->active_count; ++j) {
+            group g = stage->active[j];
+            const node *path = &stage->nodes[g.path];
+            if (path->first_src != path->last_dst)
+                residual[input_count++] = (ir_move){ path->first_src, path->last_dst, g.width };
+        }
+        if (!input_count)
+            break;
+        input = residual;
+    }
+    free(residual);
+    *out = plan;
+    return IR_OK;
+
+fail:
+    free(residual);
+    ir_staged_plan_destroy(plan);
+    return status;
+}
+
+ir_status ir_staged_plan_build(ir_staged_plan **out, size_t buffer_size,
+                               const ir_move *moves, size_t count,
+                               const ir_stage_options *options)
+{
+    return build_staged(out, buffer_size, moves, count, options, true);
+}
+
+ir_status ir_staged_plan_build_paper(ir_staged_plan **out, size_t buffer_size,
+                                     const ir_move *moves, size_t count,
+                                     const ir_stage_options *options)
+{
+    return build_staged(out, buffer_size, moves, count, options, false);
+}
+
+ir_stage_stats ir_staged_plan_get_stats(const ir_staged_plan *plan)
+{
+    return plan ? plan->stats : (ir_stage_stats){ 0 };
 }
 
 ir_plan_stats ir_plan_get_stats(const ir_plan *plan)
@@ -656,11 +994,6 @@ ir_plan_stats ir_plan_get_stats(const ir_plan *plan)
 ir_parallel_stats ir_plan_get_parallel_stats(const ir_plan *plan)
 {
     return plan ? plan->parallel_stats : (ir_parallel_stats){ 0 };
-}
-
-static size_t ceil_div(size_t n, size_t d)
-{
-    return n / d + (n % d != 0);
 }
 
 static size_t open_cuts(size_t length, size_t limit)
@@ -744,17 +1077,29 @@ typedef struct {
     size_t node, offset, lo, hi;
 } frame;
 
-static size_t repeat_offset(const node *n, size_t repetition)
-{
-    size_t distance = repetition * n->as.repeat.stride;
-    return n->as.repeat.descending ? n->as.repeat.start - distance
-                                  : n->as.repeat.start + distance;
-}
-
 static void copy_leaf(unsigned char *buffer, const node *leaf, size_t offset, size_t width)
 {
     ir_move move = leaf->as.leaf;
     memmove(buffer + move.dst + offset, buffer + move.src + offset, width);
+}
+
+static bool copy_translation(unsigned char *buffer, const node *n, frame f, size_t width)
+{
+    copy_shape shape = n->copy;
+    if (f.hi - f.lo < 2 || f.offset > shape.lanes || width > shape.lanes - f.offset)
+        return false;
+
+    /* Each rank window covers adjacent slices because width is the step. */
+    size_t first = shape.first_src + f.offset;
+    size_t bytes = (f.hi - f.lo) * width;
+    if (shape.forward) {
+        size_t src = first + f.lo * width;
+        memmove(buffer + src + width, buffer + src, bytes);
+    } else {
+        size_t src = first - (f.hi - 1) * width;
+        memmove(buffer + src - width, buffer + src, bytes);
+    }
+    return true;
 }
 
 static void copy_reverse(const ir_plan *plan, unsigned char *buffer, frame *stack,
@@ -770,6 +1115,8 @@ static void copy_reverse(const ir_plan *plan, unsigned char *buffer, frame *stac
         if (n->kind == LEAF) {
             if (!n->virtual_edges)
                 copy_leaf(buffer, n, f.offset, width);
+        } else if (n->bulk_width == width && copy_translation(buffer, n, f, width)) {
+            continue;
         } else if (n->kind == CONCAT) {
             size_t first = n->as.concat.first;
             size_t mid = plan->nodes[first].edges;
@@ -782,14 +1129,6 @@ static void copy_reverse(const ir_plan *plan, unsigned char *buffer, frame *stac
         } else {
             size_t child = n->as.repeat.child;
             const node *part = &plan->nodes[child];
-            if (part->kind == LEAF && n->as.repeat.stride == width) {
-                /* Consecutive slices of one translation can share a memmove. */
-                if (!part->virtual_edges) {
-                    size_t index = n->as.repeat.descending ? f.hi - 1 : f.lo;
-                    copy_leaf(buffer, part, f.offset + repeat_offset(n, index), (f.hi - f.lo) * width);
-                }
-                continue;
-            }
             size_t index = (f.hi - 1) / part->edges;
             size_t base = index * part->edges;
             if (f.lo < base)
@@ -939,6 +1278,32 @@ static void execute_rotation(unsigned char *buffer, rotation r)
     }
 }
 
+static void execute_waves(const ir_plan *plan, unsigned char *bytes)
+{
+    for (size_t i = 0; i < plan->wave_copy_count; ++i) {
+        ir_move move = plan->wave_copies[i];
+        memmove(bytes + move.dst, bytes + move.src, move.length);
+    }
+}
+
+static void execute_groups(const ir_plan *plan, unsigned char *bytes, frame *stack)
+{
+    for (size_t i = 0; i < plan->group_count; ++i) {
+        group g = plan->groups[i];
+        const node *root = &plan->nodes[g.path];
+        if (root->virtual_edges) {
+            if (plan->wave_copy_count)
+                continue;
+            /* Cut at a virtual edge and copy in sink-first order. */
+            size_t cut = virtual_rank(plan, g.path, 0);
+            copy_reverse(plan, bytes, stack, (frame){ g.path, 0, 0, cut }, g.width);
+            copy_reverse(plan, bytes, stack, (frame){ g.path, 0, cut + 1, root->edges }, g.width);
+        } else {
+            execute_closed(plan, bytes, stack, g, 0);
+        }
+    }
+}
+
 ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size)
 {
     if (!plan || buffer_size < plan->buffer_size)
@@ -964,25 +1329,177 @@ ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size)
         if (!stack)
             return IR_NOMEM;
     }
-    for (size_t i = 0; i < plan->wave_copy_count; ++i) {
-        ir_move move = plan->wave_copies[i];
-        memmove(bytes + move.dst, bytes + move.src, move.length);
+    execute_waves(plan, bytes);
+    execute_groups(plan, bytes, stack);
+    free(stack);
+    return IR_OK;
+}
+
+static void execute_terminal(const ir_plan *stage, unsigned char *bytes,
+                              unsigned char *scratch, frame *stack)
+{
+    size_t offset = 0;
+    /* The active domain partitions the saved starts. All saves precede the
+     * first write to a path because its endpoint can be another path's start. */
+    for (size_t i = 0; i < stage->active_count; ++i) {
+        group g = stage->active[i];
+        const node *path = &stage->nodes[g.path];
+        memcpy(scratch + offset, bytes + path->first_src, g.width);
+        offset += g.width;
     }
-    for (size_t i = 0; i < plan->group_count; ++i) {
-        group g = plan->groups[i];
-        const node *root = &plan->nodes[g.path];
-        if (root->virtual_edges) {
-            if (plan->wave_copy_count)
-                continue;
-            /* Cut the cycle at a virtual edge, then copy toward each path start. */
-            size_t cut = virtual_rank(plan, g.path, 0);
-            copy_reverse(plan, bytes, stack, (frame){ g.path, 0, 0, cut }, g.width);
-            copy_reverse(plan, bytes, stack, (frame){ g.path, 0, cut + 1, root->edges }, g.width);
-        } else {
-            execute_closed(plan, bytes, stack, g, 0);
+    offset = 0;
+    for (size_t i = 0; i < stage->active_count; ++i) {
+        group g = stage->active[i];
+        const node *path = &stage->nodes[g.path];
+        copy_reverse(stage, bytes, stack, (frame){ g.path, 0, 1, path->edges }, g.width);
+        if (!path->first_virtual)
+            memcpy(bytes + path->first_dst, scratch + offset, g.width);
+        offset += g.width;
+    }
+}
+
+static void execute_intermediate(const ir_plan *stage, unsigned char *bytes,
+                                  unsigned char *scratch, size_t capacity, frame *stack)
+{
+    for (size_t i = 0; i < stage->active_count; ++i) {
+        group g = stage->active[i];
+        const node *path = &stage->nodes[g.path];
+        if (path->edges == 1)
+            continue;
+        for (size_t offset = 0; offset < g.width;) {
+            size_t width = min_size(capacity, g.width - offset);
+            memcpy(scratch, bytes + path->last_src + offset, width);
+            copy_reverse(stage, bytes, stack, (frame){ g.path, offset, 0, path->edges - 1 }, width);
+            /* Leave the pending endpoint value at this slice's original start. */
+            memcpy(bytes + path->first_src + offset, scratch, width);
+            offset += width;
         }
     }
+}
+
+ir_status ir_staged_plan_execute(const ir_staged_plan *plan, void *buffer, size_t buffer_size,
+                                 void *scratch, size_t scratch_size)
+{
+    if (!plan || buffer_size < plan->buffer_size)
+        return IR_INVALID;
+    if (!plan->stats.moved_bytes)
+        return IR_OK;
+    size_t required = plan->stats.peak_scratch_bytes;
+    if (!buffer || (required && (!scratch || scratch_size < required)))
+        return IR_INVALID;
+    frame *stack = plan->depth ? array_alloc(plan->depth, sizeof(*stack)) : NULL;
+    if (plan->depth && !stack)
+        return IR_NOMEM;
+    unsigned char *bytes = buffer;
+    for (size_t i = 0; i < plan->stats.stages; ++i) {
+        const ir_plan *stage = plan->stages[i];
+        execute_waves(stage, bytes);
+        execute_groups(stage, bytes, stack);
+        if (stage->terminal)
+            execute_terminal(stage, bytes, scratch, stack);
+        else
+            execute_intermediate(stage, bytes, scratch, plan->capacity, stack);
+    }
     free(stack);
+    return IR_OK;
+}
+
+size_t ir_plan_bulk_scratch_bytes(const ir_plan *plan, size_t scratch_capacity,
+                                  size_t extra_write_budget)
+{
+    if (!plan || !plan->bulk.period)
+        return 0;
+    size_t budget = min_size(scratch_capacity, extra_write_budget);
+    /* A contiguous prefix meets every residue class of the rotation. */
+    return budget >= plan->bulk.cycle_width ? min_size(budget, plan->bulk.period) : 0;
+}
+
+static void execute_bulk_rotation(unsigned char *bytes, modular_layout layout,
+                                  unsigned char *scratch, size_t saved)
+{
+    size_t period = layout.period, forward = layout.forward, backward = period - forward;
+    memcpy(scratch, bytes, saved);
+
+    size_t start = 0, length = saved;
+    while (length) {
+        size_t dst = start;
+        size_t src = dst >= forward ? dst - forward : dst + backward;
+        size_t remaining = length, next_start = 0, next_length = 0;
+        while (remaining) {
+            size_t width = min_size(remaining, min_size(period - src, period - dst));
+            if (src < saved) {
+                /* This destination will be restored from scratch at the end. */
+                width = min_size(width, saved - src);
+            } else {
+                /* The predecessor outside the staged prefix is still intact.
+                 * Its address becomes a safe destination in the next wave. */
+                memmove(bytes + dst, bytes + src, width);
+                if (!next_length)
+                    next_start = src;
+                next_length += width;
+            }
+            remaining -= width;
+            dst += width;
+            src += width;
+            if (dst == period)
+                dst = 0;
+            if (src == period)
+                src = 0;
+        }
+        /* The source arc has length at most saved. Its portion outside
+         * [0, saved) is one nonwrapping interval, even if the arc wraps. */
+        start = next_start;
+        length = next_length;
+    }
+
+    size_t tail = min_size(saved, backward);
+    memcpy(bytes + forward, scratch, tail);
+    if (saved > tail)
+        memcpy(bytes, scratch + tail, saved - tail);
+}
+
+static void execute_single_rotation_cycle(unsigned char *bytes, modular_layout layout)
+{
+    size_t forward = layout.forward, backward = layout.period - forward;
+    unsigned char saved = bytes[0];
+    size_t dst = 0;
+    for (size_t src = backward; src; src = src >= forward ? src - forward : src + backward) {
+        bytes[dst] = bytes[src];
+        dst = src;
+    }
+    bytes[dst] = saved;
+}
+
+static void execute_word_rotation_cycles(unsigned char *bytes, modular_layout layout)
+{
+    size_t forward = layout.forward, backward = layout.period - forward;
+    size_t width = layout.cycle_width, saved;
+    memcpy(&saved, bytes, width);
+    size_t dst = 0;
+    for (size_t src = backward; src; src = src >= forward ? src - forward : src + backward) {
+        memcpy(bytes + dst, bytes + src, width);
+        dst = src;
+    }
+    memcpy(bytes + dst, &saved, width);
+}
+
+ir_status ir_plan_execute_bulk(const ir_plan *plan, void *buffer, size_t buffer_size,
+                               void *scratch, size_t scratch_size, size_t extra_write_budget)
+{
+    if (!plan || buffer_size < plan->buffer_size)
+        return IR_INVALID;
+    size_t saved = ir_plan_bulk_scratch_bytes(plan, scratch_size, extra_write_budget);
+    if (!saved && (!plan->bulk.cycle_width || plan->bulk.cycle_width > sizeof(size_t)))
+        return ir_plan_execute(plan, buffer, buffer_size);
+    if (!buffer || (saved && !scratch))
+        return IR_INVALID;
+    unsigned char *bytes = buffer;
+    if (saved)
+        execute_bulk_rotation(bytes + plan->bulk.base, plan->bulk, scratch, saved);
+    else if (plan->bulk.cycle_width == 1)
+        execute_single_rotation_cycle(bytes + plan->bulk.base, plan->bulk);
+    else
+        execute_word_rotation_cycles(bytes + plan->bulk.base, plan->bulk);
     return IR_OK;
 }
 
@@ -1122,7 +1639,7 @@ typedef struct {
     segment_cursor cursor;
     unsigned char *buffer;
     const unsigned char *scratch;
-#if !defined(__STDC_NO_THREADS__)
+#if defined(IR_THREADS)
     mtx_t mutex;
     bool threaded;
 #endif
@@ -1131,7 +1648,7 @@ typedef struct {
 typedef struct {
     parallel_run *run;
     frame *stack;
-#if !defined(__STDC_NO_THREADS__)
+#if defined(IR_THREADS)
     thrd_t thread;
 #endif
 } parallel_worker;
@@ -1143,12 +1660,12 @@ static int execute_worker(void *argument)
     const ir_plan *plan = run->cursor.plan;
     for (;;) {
         segment_job job;
-#if !defined(__STDC_NO_THREADS__)
+#if defined(IR_THREADS)
         if (run->threaded)
             mtx_lock(&run->mutex);
 #endif
         bool available = next_segment(&run->cursor, false, &job);
-#if !defined(__STDC_NO_THREADS__)
+#if defined(IR_THREADS)
         if (run->threaded)
             mtx_unlock(&run->mutex);
 #endif
@@ -1181,7 +1698,7 @@ ir_status ir_plan_execute_parallel(const ir_plan *plan, void *buffer, size_t buf
     if (!buffer || (required && (!scratch || scratch_size < required)))
         return IR_INVALID;
 
-#if defined(__STDC_NO_THREADS__)
+#if !defined(IR_THREADS)
     workers = 1;
 #endif
     workers = min_size(workers, plan->parallel_stats.moved_bytes);
@@ -1216,7 +1733,7 @@ ir_status ir_plan_execute_parallel(const ir_plan *plan, void *buffer, size_t buf
     parallel_run run = { .cursor = { .plan = plan, .workers = workers },
                          .buffer = bytes, .scratch = staged };
     pool[0] = (parallel_worker){ .run = &run, .stack = stacks };
-#if !defined(__STDC_NO_THREADS__)
+#if defined(IR_THREADS)
     if (workers > 1 && mtx_init(&run.mutex, mtx_plain) == thrd_success)
         run.threaded = true;
     size_t started = 1;
@@ -1230,7 +1747,7 @@ ir_status ir_plan_execute_parallel(const ir_plan *plan, void *buffer, size_t buf
     }
 #endif
     execute_worker(&pool[0]);
-#if !defined(__STDC_NO_THREADS__)
+#if defined(IR_THREADS)
     for (size_t i = 1; i < started; ++i)
         thrd_join(pool[i].thread, NULL);
     if (run.threaded)

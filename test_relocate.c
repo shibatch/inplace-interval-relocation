@@ -149,6 +149,63 @@ static void verify_parallel(size_t size, const ir_move *moves, size_t count, siz
     ir_plan_destroy(plan);
 }
 
+static ir_stage_stats verify_first_return(size_t size, const ir_move *moves, size_t count,
+                                          const ir_stage_options *options)
+{
+    unsigned char initial[256], expected[256], actual[256], scratch[256];
+    CHECK(size <= sizeof(initial));
+    for (size_t i = 0; i < size; ++i)
+        initial[i] = (unsigned char)next_random();
+    memcpy(expected, initial, size);
+    memcpy(actual, initial, size);
+    memset(scratch, 0xa5, sizeof(scratch));
+    CHECK(ir_reference_execute(expected, size, moves, count) == IR_OK);
+
+    ir_staged_plan *plan = NULL;
+    CHECK(ir_staged_plan_build(&plan, size, moves, count, options) == IR_OK);
+    ir_stage_stats stats = ir_staged_plan_get_stats(plan);
+    CHECK(!stats.counts_saturated && stats.peak_scratch_bytes <= options->scratch_bytes);
+    CHECK(stats.peak_scratch_bytes <= sizeof(scratch));
+    CHECK(stats.scratch_writes >= stats.final_snapshot_bytes);
+    CHECK(stats.managed_writes >= stats.moved_bytes);
+    CHECK(stats.managed_writes - stats.moved_bytes <= stats.scratch_writes - stats.final_snapshot_bytes);
+    if (stats.peak_scratch_bytes) {
+        CHECK(ir_staged_plan_execute(plan, actual, size, scratch,
+                                     stats.peak_scratch_bytes - 1) == IR_INVALID);
+        CHECK(memcmp(actual, initial, size) == 0);
+    }
+    CHECK(ir_staged_plan_execute(plan, actual, size, stats.peak_scratch_bytes ? scratch : NULL,
+                                 stats.peak_scratch_bytes) == IR_OK);
+    CHECK(memcmp(actual, expected, size) == 0);
+    for (size_t i = stats.peak_scratch_bytes; i < sizeof(scratch); ++i)
+        CHECK(scratch[i] == 0xa5);
+    ir_staged_plan_destroy(plan);
+    return stats;
+}
+
+static void staged_reverse_waves(void)
+{
+    const ir_move shift[] = { { 0, 80, 176 } };
+    const ir_move mixed[] = { { 0, 32, 32 }, { 32, 0, 32 }, { 64, 144, 112 } };
+    const ir_stage_options zero = { .unit_bytes = 4 };
+    const ir_stage_options buffered = { .unit_bytes = 4, .scratch_bytes = 4096 };
+    ir_stage_stats plain = verify_first_return(256, shift, COUNT(shift), &zero);
+    ir_stage_stats staged = verify_first_return(256, shift, COUNT(shift), &buffered);
+    CHECK(plain.waves == (IR_REVERSE_WAVES ? 3 : 0));
+    CHECK(staged.waves == plain.waves);
+    if (IR_REVERSE_WAVES) {
+        CHECK(staged.peak_scratch_bytes == 0 && staged.records == 3);
+        CHECK(staged.managed_ranges == 3 && staged.managed_writes == 176);
+    }
+    CHECK(verify_first_return(256, mixed, COUNT(mixed), &buffered).waves == 0);
+
+    ir_staged_plan *plan = NULL;
+    CHECK(ir_staged_plan_build_paper(&plan, 256, shift, COUNT(shift), &buffered) == IR_OK);
+    ir_stage_stats paper = ir_staged_plan_get_stats(plan);
+    CHECK(paper.waves == 0 && paper.final_snapshot_bytes == 256);
+    ir_staged_plan_destroy(plan);
+}
+
 static void random_layouts(void)
 {
     for (size_t trial = 0; trial < 20000; ++trial) {
@@ -178,6 +235,11 @@ static void random_layouts(void)
         verify(size, moves, count);
         if (trial % 29 == 0)
             verify_parallel(size, moves, count, 1);
+        if (trial % 7 == 0) {
+            const size_t limits[] = { 128, 48, 16 };
+            const ir_stage_options options = { 1, trial % 12, limits, COUNT(limits) };
+            verify_first_return(size, moves, count, &options);
+        }
     }
 }
 
@@ -289,6 +351,116 @@ static void fibonacci_budget(void)
     ir_plan_destroy(plan);
 }
 
+static size_t gcd(size_t a, size_t b)
+{
+    while (b) {
+        size_t remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return a;
+}
+
+static void bulk_rotations(void)
+{
+    enum { BASE = 3, MAX_PERIOD = 65 };
+    unsigned char input[BASE + MAX_PERIOD + 4], expected[sizeof(input)], actual[sizeof(input)];
+    unsigned char scratch[MAX_PERIOD + 8];
+    for (size_t period = 3; period <= MAX_PERIOD; ++period) {
+        for (size_t left = 1; left < period; ++left) {
+            size_t right = period - left;
+            /* Split one block so recognition must work across three leaves. */
+            ir_move moves[3];
+            if (left > 1) {
+                moves[0] = (ir_move){ BASE + left, BASE, right };
+                moves[1] = (ir_move){ BASE, BASE + right, 1 };
+                moves[2] = (ir_move){ BASE + 1, BASE + right + 1, left - 1 };
+            } else {
+                moves[0] = (ir_move){ BASE + 2, BASE + 1, right - 1 };
+                moves[1] = (ir_move){ BASE, BASE + right, left };
+                moves[2] = (ir_move){ BASE + 1, BASE, 1 };
+            }
+            for (size_t j = 0; j < sizeof(input); ++j)
+                input[j] = (unsigned char)next_random();
+            memcpy(expected, input, sizeof(expected));
+            CHECK(ir_reference_execute(expected, sizeof(expected), moves, COUNT(moves)) == IR_OK);
+
+            ir_plan *plan = NULL;
+            CHECK(ir_plan_build(&plan, sizeof(actual), moves, COUNT(moves)) == IR_OK);
+            size_t cycle_width = gcd(left, right);
+            const size_t budgets[] = { 0, cycle_width - 1, cycle_width, cycle_width + 1,
+                                       period / 2 + 1, period, sizeof(scratch) };
+            for (size_t i = 0; i < COUNT(budgets); ++i) {
+                size_t bound = budgets[i];
+                size_t capacity = i % 2 ? sizeof(scratch) : bound;
+                size_t write_limit = i % 2 ? bound : SIZE_MAX;
+                size_t used = ir_plan_bulk_scratch_bytes(plan, capacity, write_limit);
+                size_t expected_used = bound < cycle_width ? 0 : (bound < period ? bound : period);
+                CHECK(used == expected_used);
+                memcpy(actual, input, sizeof(actual));
+                memset(scratch, 0xa5, sizeof(scratch));
+                CHECK(ir_plan_execute_bulk(plan, actual, sizeof(actual), used ? scratch : NULL,
+                                          used, write_limit) == IR_OK);
+                CHECK(memcmp(actual, expected, sizeof(actual)) == 0);
+                CHECK(memcmp(scratch, input + BASE, used) == 0);
+                for (size_t j = used; j < sizeof(scratch); ++j)
+                    CHECK(scratch[j] == 0xa5);
+            }
+            ir_plan_destroy(plan);
+        }
+    }
+}
+
+static void bulk_fallback(void)
+{
+    const ir_move moves[] = { { 0, 4, 4 }, { 4, 0, 4 }, { 12, 13, 8 } };
+    unsigned char expect[23], actual[23], scratch[23];
+    for (size_t i = 0; i < sizeof(actual); ++i)
+        actual[i] = (unsigned char)i;
+    memcpy(expect, actual, sizeof(actual));
+    memset(scratch, 0xa5, sizeof(scratch));
+    CHECK(ir_reference_execute(expect, sizeof(expect), moves, COUNT(moves)) == IR_OK);
+    ir_plan *plan = NULL;
+    CHECK(ir_plan_build(&plan, sizeof(actual), moves, COUNT(moves)) == IR_OK);
+    CHECK(ir_plan_bulk_scratch_bytes(plan, sizeof(scratch), SIZE_MAX) == 0);
+    CHECK(ir_plan_execute_bulk(plan, actual, sizeof(actual), scratch, sizeof(scratch), SIZE_MAX) == IR_OK);
+    CHECK(memcmp(actual, expect, sizeof(actual)) == 0);
+    for (size_t i = 0; i < sizeof(scratch); ++i)
+        CHECK(scratch[i] == 0xa5);
+    ir_plan_destroy(plan);
+}
+
+static void first_return_examples(void)
+{
+    /* Two blocks on a four-byte axis, with a physical gap between them. */
+    const ir_move closed[] = { { 8, 56, 20 }, { 56, 8, 20 } };
+    const ir_move partial[] = { { 8, 16, 44 }, { 72, 64, 12 } };
+    const ir_move rotation[] = { { 4, 24, 28 }, { 32, 4, 20 } };
+    const size_t thresholds[] = { 44, 24, 12 };
+    const ir_stage_options options = { 4, 7, thresholds, COUNT(thresholds) };
+    verify_first_return(80, closed, COUNT(closed), &options);
+    ir_stage_stats open = verify_first_return(90, partial, COUNT(partial), &options);
+    CHECK(open.stages == 1 && open.scratch_writes == open.final_snapshot_bytes);
+    ir_stage_stats reuse = verify_first_return(56, rotation, COUNT(rotation), &options);
+    CHECK(reuse.stages > 1 && reuse.peak_scratch_bytes == 4);
+    CHECK(reuse.scratch_writes > reuse.final_snapshot_bytes);
+
+    const ir_move fibonacci[] = { { 0, 14930352, 9227465 }, { 9227465, 0, 14930352 } };
+    ir_staged_plan *plan = NULL;
+    const ir_stage_options snapshot = { 1, 4096, NULL, 0 };
+    CHECK(ir_staged_plan_build(&plan, 24157817, fibonacci, COUNT(fibonacci), &snapshot) == IR_OK);
+    ir_stage_stats stats = ir_staged_plan_get_stats(plan);
+    CHECK(stats.final_snapshot_bytes == 2584 && stats.peak_scratch_bytes == 2584);
+    CHECK(stats.records == 42 && stats.managed_ranges == 17711 && stats.managed_writes == 24157817);
+    ir_staged_plan_destroy(plan);
+
+    const size_t invalid_limits[] = { 12, 24 };
+    const ir_stage_options invalid = { 4, 8, invalid_limits, COUNT(invalid_limits) };
+    CHECK(ir_staged_plan_build(&plan, 56, rotation, COUNT(rotation), &invalid) == IR_INVALID && !plan);
+    CHECK(ir_staged_plan_build(&plan, 24157817, fibonacci, COUNT(fibonacci), &options) == IR_INVALID && !plan);
+    verify_first_return(0, NULL, 0, &snapshot);
+}
+
 int main(void)
 {
     const ir_move right_shift[] = { { 0, 1, 65536 } };
@@ -317,6 +489,7 @@ int main(void)
     CHECK(long_stats.waves == 0 && long_stats.records == 10);
     adjacent_rotations();
     random_layouts();
+    staged_reverse_waves();
     validation();
     plan_without_payload();
     long_nine_byte_shifts();
@@ -328,5 +501,8 @@ int main(void)
     verify_parallel(102, parallel_shift, COUNT(parallel_shift), 4);
     verify_parallel(0, NULL, 0, 4);
     fibonacci_budget();
+    bulk_rotations();
+    bulk_fallback();
+    first_return_examples();
     puts("All relocation tests passed.");
 }

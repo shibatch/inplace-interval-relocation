@@ -79,15 +79,27 @@ def main():
                            help="time execution for each named layout")
     execution.add_argument("--execute-all", action="store_true",
                            help="time execution for every paper layout")
-    cli.add_argument("--workers", type=int, help="run the parallel executor with this worker count")
+    executor = cli.add_mutually_exclusive_group()
+    executor.add_argument("--workers", type=int, help="run the parallel executor with this worker count")
+    executor.add_argument("--bulk", action="store_true", help="run the single-thread bulk executor")
+    executor.add_argument("--first-return", action="store_true", help="use the staged executor")
+    cli.add_argument("--paper-policy", action="store_true",
+                     help="use the exact Section 6 policy for partial layouts")
     cli.add_argument("--scratch-bytes", type=int, default=4096,
-                     help="compare zero scratch with this capacity in parallel mode (default: 4096)")
+                     help="compare zero scratch with this capacity (default: 4096)")
+    cli.add_argument("--threshold-kib", type=int, action="append", default=[],
+                     help="intermediate first-return threshold in KiB, largest first")
+    cli.add_argument("--runs", type=int, default=3, help="number of timed first-return executions")
     args = cli.parse_args()
-    if args.workers is not None:
-        if args.workers < 1 or args.scratch_bytes < 0:
-            cli.error("worker count must be positive and scratch capacity must be nonnegative")
+    if (args.workers is not None and args.workers < 1) or args.scratch_bytes < 0:
+        cli.error("worker count must be positive and scratch capacity must be nonnegative")
+    if args.workers is not None or args.bulk:
         if not (args.execute or args.execute_all):
-            cli.error("--workers requires --execute or --execute-all")
+            cli.error("--workers and --bulk require --execute or --execute-all")
+    if args.runs < 1 or any(threshold < 1 for threshold in args.threshold_kib):
+        cli.error("run count and thresholds must be positive")
+    if (args.threshold_kib or args.paper_policy) and not args.first_return:
+        cli.error("--threshold-kib and --paper-policy require --first-return")
 
     if args.archive:
         source = args.archive
@@ -96,6 +108,8 @@ def main():
             source = io.BytesIO(response.read())
     with ZipFile(source) as archive:
         cases = dict(paper_cases(archive))
+        units = {case["scenario"]: int(case["unit_bytes"])
+                 for case in csv_rows(archive, "pressure_inputs/capture_manifest.csv")}
     cases.update(locality_cases())
     cases["Appendix A long shift"] = [(0, 256, 4 * (1 << 30))]
 
@@ -106,10 +120,18 @@ def main():
     lines = []
     for name in selected:
         moves = cases[name]
-        lines.extend([name, str(len(moves))])
+        header = f"{len(moves)} {units.get(name, 1)}" if args.first_return else str(len(moves))
+        lines.extend([name, header])
         lines.extend(f"{src} {dst} {length}" for src, dst, length in moves)
     if args.workers is not None:
         mode = ["--parallel", str(args.workers), str(args.scratch_bytes)]
+    elif args.bulk:
+        mode = ["--bulk", str(args.scratch_bytes)]
+    elif args.first_return:
+        runs = args.runs if args.execute_all or args.execute else 0
+        mode = ["--paper-policy" if args.paper_policy else "--first-return",
+                str(args.scratch_bytes), str(runs)]
+        mode.extend(str(threshold * 1024) for threshold in args.threshold_kib)
     else:
         mode = ["--stdin" if args.execute_all or args.execute else "--plan-only"]
     subprocess.run([ROOT / "bench_relocate", *mode], input="\n".join(lines) + "\n",

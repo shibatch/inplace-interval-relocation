@@ -1,0 +1,39 @@
+name: C11 CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test with ${{ matrix.cc }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    env:
+      CC: ${{ matrix.cc }}
+      WARNINGS: -Wall -Wextra -Wpedantic -Wconversion -Werror
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests and build the benchmark
+        run: make CFLAGS="-O2 $WARNINGS" test bench_relocate
+
+      - name: Test the thread-free compressed DAG build
+        run: >-
+          make -B CFLAGS="-O2 $WARNINGS" THREAD_FLAGS=
+          CPPFLAGS="-DIR_NO_THREADS -DIR_REVERSE_WAVES=0 -DIR_ROTATION_FAST_PATH=0" test
+
+      - name: Run address and undefined behavior sanitizers
+        if: matrix.cc == 'clang'
+        run: >-
+          make -B CFLAGS="-O1 -g $WARNINGS -fsanitize=address,undefined
+          -fno-sanitize-recover=all -fno-omit-frame-pointer" test
