@@ -165,14 +165,17 @@ This sample accompanies Naoki Shibata’s [Compressed Planning for In-Place Inte
 
 ## Benchmarks
 
-We measured the time to rearrange one buffer from a new list of moves. Both methods receive the same input and have the same 4 KiB limit for temporary copies. We count memory used for bookkeeping separately.
+**Direct** is our interval implementation of a standard way to permute data in place. It [follows cycles and marks completed positions](https://arxiv.org/pdf/2101.03978#page=1) so it can move each byte to its final destination once. It also handles open paths. For A → B → C, Direct copies B to C before A to B. If C also goes to A, the moves form a cycle, so Direct saves C first and restores it at A.
 
-- **Direct** is our [implementation of direct path and cycle traversal](bench/direct.cpp). It finds the next move as it copies. For A → B → C, it copies B to C before A to B. If C also goes to A, it saves C first and restores it at A. Direct records completed positions in a bitmap and copies neighboring bytes together when they follow the same route.
-- **Fast** is the `Plan::fast()` call from the quick start. It works out the order in advance and groups copies into wider transfers. Every row uses that same call with no tuning for individual inputs.
+[Our Direct implementation](bench/direct.cpp) indexes the source ranges by destination and batches neighboring bytes that follow the same route. **Direct uses scratch for bulk cycle copies.** For example, when exchanging two equal blocks, it handles up to 4,096 bytes at a time, saving the first byte in a local variable and the remaining 4,095 bytes in scratch. Open paths need no temporary buffer.
+
+**Fast** is the `Plan::fast()` call from the quick start. It plans the copy order before moving data. It can split a long route into stages and reuse scratch for wider transfers, sometimes writing a position more than once.
+
+**Comparison conditions.** Both methods receive the same original bytes, the same list of moves and the same **4 KiB scratch buffer**. Both validate and merge adjacent moves using the same rules. We time preparation and execution together for a single relocation, including building Direct’s index and Fast’s plan. We check every output byte. The scratch limit applies to temporary copies of the data. Bookkeeping memory, including Direct’s visited bitmap and Fast’s instructions, is measured separately.
 
 The Random layouts shuffle the stated number of consecutive blocks, each 32 KiB to 1 MiB (1,048,576 bytes). Gaps 64 adds gaps between the blocks. Three blocks moves ABC to CAB. For two adjacent blocks, Equal uses matching sizes, Skew moves one byte to the front, Near-equal uses lengths one byte apart and Fibonacci uses consecutive Fibonacci numbers. [Exact inputs and measurement procedure](bench/README.md#general-interval-comparison)
 
-Times include preparation and execution in milliseconds. Each run reports the median of three trials after warm-up on a virtualized AMD EPYC 9V74 host. Speedup is Direct time divided by Fast time. Values above one favor Fast.
+Times are in milliseconds. Each run reports the median of three trials after warm-up on a virtualized AMD EPYC 9V74 host. Speedup is Direct time divided by Fast time. Values above one favor Fast.
 
 | Layout | Direct ms | Fast ms | Speedup | Repeat Direct ms | Repeat Fast ms | Repeat speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
