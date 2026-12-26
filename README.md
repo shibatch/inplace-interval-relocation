@@ -124,7 +124,7 @@ The thresholds below precede the final 4 KiB step. Scratch writes and managed wr
 
 The built-in suite and all 20 archive-backed or generated paper-driver layouts were measured with capacities of **0 B** and **4 KiB (4,096 B)**. After enabling reverse waves in the staged planner, we repeated the built-in suite and the five partial layouts in the paper driver. The planner can choose reverse waves at either capacity. **WA** is logical write amplification, `(managed writes + scratch writes) / moved bytes`.
 
-Execution values are means of three wall-clock calls on Linux with an AMD Ryzen 9 7950X and GCC 15.2 at `-O2`, built with `IR_NO_THREADS`. Plan construction is timed separately and the execution calls reuse the plan. For **Full snapshot**, the benchmark allocates and initializes a full-size temporary buffer before timing and frees it afterward. Its time includes range validation, copying the entire input into that buffer, and copying the required ranges out. The detailed tables give the logical copy bytes per reference call and the reference timings from each benchmark pass.
+Execution values are means of three wall-clock calls on Linux with an AMD Ryzen 9 7950X and GCC 15.2 at `-O2`, built with `IR_NO_THREADS`. Plan construction is timed separately and the execution calls reuse the plan. For **Full snapshot**, the benchmark allocates and initializes a full-size temporary buffer before timing and frees it afterward. Its time includes range validation, copying the entire input into that buffer, and copying the required ranges out. Its WA is `(buffer size + moved bytes) / moved bytes`. The detailed tables give the copy volume per call and the reference timing from each benchmark pass.
 
 ```sh
 make -B CPPFLAGS=-DIR_NO_THREADS THREAD_FLAGS= bench
@@ -136,46 +136,48 @@ The capture layouts can require about 31 GiB of memory during the full-snapshot 
 
 ### Execution time and write amplification
 
+Each cell shows elapsed milliseconds / WA. For Full snapshot, the table averages the reference timings from the two capacity trials. The reference uses its own full-size buffer in both trials.
+
 #### Built-in layouts
 
-| Layout | 0 B time (ms) | 0 B WA | 4 KiB time (ms) | 4 KiB WA |
-| --- | ---: | ---: | ---: | ---: |
-| Four-byte cycle (§2.1) | <0.001 | 1.000000000 | <0.001 | 2.000000000 |
-| Five/two exchange (§4.4) | <0.001 | 1.000000000 | <0.001 | 2.000000000 |
-| Two open paths | <0.001 | 1.000000000 | <0.001 | 2.400000000 |
-| Mixed open/closed | <0.001 | 1.000000000 | <0.001 | 2.250000000 |
-| Single shift | 2.28 | 1.000000000 | 2.47 | 1.000061035 |
-| Two shifts | 2.80 | 1.000000000 | 2.55 | 1.000061035 |
-| Reverse waves | 2.71 | 1.000000000 | 2.71 | 1.000000000 |
-| Long open path | 0.866 | 1.000000000 | 0.713 | 1.000000000 |
-| Equal swap | 1.19 | 1.000000000 | 1.08 | 1.000000000 |
-| Skew swap | 0.281 | 1.000000000 | 0.235 | 1.000244141 |
-| Coprime rotation | 25.64 | 1.000000000 | 25.56 | 1.000976563 |
+| Layout | Staged 0 B | Staged 4 KiB | Full snapshot |
+| --- | ---: | ---: | ---: |
+| Four-byte cycle (§2.1) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 |
+| Five/two exchange (§4.4) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 |
+| Two open paths | <0.001 / 1 | <0.001 / 2.4 | <0.001 / 3.2 |
+| Mixed open/closed | <0.001 / 1 | <0.001 / 2.25 | <0.001 / 2.75 |
+| Single shift | 2.28 / 1 | 2.47 / 1.000061035 | 18.64 / 2.000000015 |
+| Two shifts | 2.80 / 1 | 2.55 / 1.000061035 | 13.70 / 2.00000003 |
+| Reverse waves | 2.71 / 1 | 2.71 / 1 | 7.35 / 2.333333333 |
+| Long open path | 0.866 / 1 | 0.713 / 1 | 4.07 / 2.002604167 |
+| Equal swap | 1.19 / 1 | 1.08 / 1 | 3.08 / 2 |
+| Skew swap | 0.281 / 1 | 0.235 / 1.000244141 | 0.987 / 2 |
+| Coprime rotation | 25.64 / 1 | 25.56 / 1.000976563 | 0.159 / 2 |
 
 #### Paper-driver layouts
 
-| Layout | 0 B time (ms) | 0 B WA | 4 KiB time (ms) | 4 KiB WA |
-| --- | ---: | ---: | ---: | ---: |
-| Equal swap | 1.12 | 1.000000000 | 1.10 | 1.000000000 |
-| Skew swap | 0.328 | 1.000000000 | 0.327 | 1.000244141 |
-| Near-equal swap | 203.47 | 1.000000000 | 203.65 | 1.000122070 |
-| Fibonacci swap | 360.34 | 1.000000000 | 1.86 | 1.000106963 |
-| Three blocks | 249.24 | 1.000000000 | 251.52 | 1.000133135 |
-| Random 16 | 89.00 | 1.000000000 | 12.01 | 1.000420808 |
-| Random 64 | 498.83 | 1.000000000 | 23.49 | 1.000128883 |
-| Random 256 | 5,600.89 | 1.000000000 | 483.16 | 1.000029524 |
-| Random 1024 | 26,779.13 | 1.000000000 | 8,770.70 | 1.000007366 |
-| Gaps 64 | 2.26 | 1.000000000 | 2.19 | 1.000000000 |
-| Capture-254 | 323.50 | 1.000000000 | 312.39 | 1.000000000 |
-| Capture-261 | 313.04 | 1.000000000 | 319.64 | 1.000000000 |
-| Capture-109 | 317.74 | 1.000000000 | 318.83 | 1.000000000 |
-| Locality equal swap | 0.002 | 1.000000000 | 0.002 | 1.000000000 |
-| Locality coprime swap | 0.404 | 1.000000000 | 0.182 | 1.062484741 |
-| Locality random 16 | 0.422 | 1.000000000 | 0.011 | 1.040054321 |
-| Locality random 256 | 1.44 | 1.000000000 | 0.102 | 1.062225342 |
-| Locality random 1024 | 1.19 | 1.000000000 | 0.450 | 1.062454224 |
-| Locality random units | 2.00 | 1.000000000 | 1.90 | 1.062500000 |
-| Appendix A long shift | 188.36 | 1.000000000 | 188.66 | 1.000000954 |
+| Layout | Staged 0 B | Staged 4 KiB | Full snapshot |
+| --- | ---: | ---: | ---: |
+| Equal swap | 1.12 / 1 | 1.10 / 1 | 3.45 / 2 |
+| Skew swap | 0.328 / 1 | 0.327 / 1.000244141 | 1.09 / 2 |
+| Near-equal swap | 203.47 / 1 | 203.65 / 1.00012207 | 3.18 / 2 |
+| Fibonacci swap | 360.34 / 1 | 1.86 / 1.000106963 | 2.28 / 2 |
+| Three blocks | 249.24 / 1 | 251.52 / 1.000133135 | 2.96 / 2 |
+| Random 16 | 89.00 / 1 | 12.01 / 1.000420808 | 0.421 / 2 |
+| Random 64 | 498.83 / 1 | 23.49 / 1.000128883 | 2.96 / 2 |
+| Random 256 | 5,600.89 / 1 | 483.16 / 1.000029524 | 18.91 / 2 |
+| Random 1024 | 26,779.13 / 1 | 8,770.70 / 1.000007366 | 77.15 / 2 |
+| Gaps 64 | 2.26 / 1 | 2.19 / 1 | 4.22 / 2.013906529 |
+| Capture-254 | 323.50 / 1 | 312.39 / 1 | 1,286.99 / 5.037678856 |
+| Capture-261 | 313.04 / 1 | 319.64 / 1 | 1,273.39 / 5.033572814 |
+| Capture-109 | 317.74 / 1 | 318.83 / 1 | 1,239.68 / 4.988567273 |
+| Locality equal swap | 0.002 / 1 | 0.002 / 1 | 0.002 / 2 |
+| Locality coprime swap | 0.404 / 1 | 0.182 / 1.062484741 | 0.002 / 2 |
+| Locality random 16 | 0.422 / 1 | 0.011 / 1.040054321 | 0.002 / 2 |
+| Locality random 256 | 1.44 / 1 | 0.102 / 1.062225342 | 0.039 / 2 |
+| Locality random 1024 | 1.19 / 1 | 0.450 / 1.062454224 | 0.997 / 2 |
+| Locality random units | 2.00 / 1 | 1.90 / 1.0625 | 4,717.26 / 2 |
+| Appendix A long shift | 188.36 / 1 | 188.66 / 1.000000954 | 934.87 / 2.00000006 |
 
 Reverse waves cover the built-in Reverse waves layout, Gaps 64, and the three capture layouts at both capacities. Capture-254 uses 74 waves and 3,132 `memmove` calls. These plans use zero bytes of caller-provided scratch.
 
@@ -184,12 +186,12 @@ Reverse waves cover the built-in Reverse waves layout, Gaps 64, and the three ca
 
 These measurements use complete reduction at 0 B and a single terminal snapshot at 4 KiB. To reproduce them, add `--paper-policy` to the paper-driver commands above.
 
-| Layout | 0 B time (ms) | 0 B WA | 4 KiB time (ms) | 4 KiB WA |
-| --- | ---: | ---: | ---: | ---: |
-| Gaps 64 | 914.63 | 1.000000000 | 82.37 | 1.000111879 |
-| Capture-254 | 49,755.30 | 1.000000000 | 20,328.18 | 1.000001018 |
-| Capture-261 | 24,466.90 | 1.000000000 | 13,590.99 | 1.000001015 |
-| Capture-109 | 11,266.21 | 1.000000000 | 7,335.06 | 1.000001006 |
+| Layout | Staged 0 B | Staged 4 KiB | Full snapshot |
+| --- | ---: | ---: | ---: |
+| Gaps 64 | 914.63 / 1 | 82.37 / 1.000111879 | 3.78 / 2.013906529 |
+| Capture-254 | 49,755.30 / 1 | 20,328.18 / 1.000001018 | 1,282.40 / 5.037678856 |
+| Capture-261 | 24,466.90 / 1 | 13,590.99 / 1.000001015 | 1,270.87 / 5.033572814 |
+| Capture-109 | 11,266.21 / 1 | 7,335.06 / 1.000001006 | 1,218.81 / 4.988567273 |
 
 </details>
 
@@ -318,7 +320,7 @@ Peak scratch is the largest simultaneously used scratch region. Scratch and mana
 
 ### Sequential reuse at 4 KiB
 
-These runs use thresholds of 4,096, 256, and 32 KiB before the final snapshot. Every row has a 4 KiB peak. The main comparison gives their zero-budget and terminal-snapshot measurements.
+These runs use thresholds of 4,096, 256, and 32 KiB before the final snapshot. Every row has a 4 KiB peak. Each cell shows elapsed milliseconds / WA from the sequential-reuse trial. The main comparison gives the zero-budget and terminal-snapshot measurements.
 
 ```sh
 python3 bench_paper.py --first-return --scratch-bytes 4096 \
@@ -326,11 +328,11 @@ python3 bench_paper.py --first-return --scratch-bytes 4096 \
     --execute 'Fibonacci swap' --execute 'Random 256' --execute 'Random 1024'
 ```
 
-| Layout | Execution (ms) | WA |
+| Layout | Sequential reuse 4 KiB | Full snapshot |
 | --- | ---: | ---: |
-| Fibonacci swap | 2.04 | 1.310536751 |
-| Random 256 | 14.54 | 1.057197700 |
-| Random 1024 | 75.29 | 1.016125333 |
+| Fibonacci swap | 2.04 / 1.310536751 | 2.36 / 2 |
+| Random 256 | 14.54 / 1.0571977 | 18.96 / 2 |
+| Random 1024 | 75.29 / 1.016125333 | 78.66 / 2 |
 
 <details>
 <summary>Sequential-reuse details</summary>
