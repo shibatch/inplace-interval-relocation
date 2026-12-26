@@ -138,46 +138,48 @@ The capture layouts can require about 31 GiB of memory during the full-snapshot 
 
 Each cell shows elapsed milliseconds / WA. For Full snapshot, the table averages the reference timings from the two capacity trials. The reference uses its own full-size buffer in both trials.
 
+The sequential-reuse column reports a separate 4 KiB run for every layout, using intermediate thresholds of 4,096, 256, and 32 KiB. Partial layouts use the same reverse-wave or terminal policy when these thresholds are supplied.
+
 #### Built-in layouts
 
-| Layout | Staged 0 B | Staged 4 KiB | Full snapshot |
-| --- | ---: | ---: | ---: |
-| Four-byte cycle (§2.1) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 |
-| Five/two exchange (§4.4) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 |
-| Two open paths | <0.001 / 1 | <0.001 / 2.4 | <0.001 / 3.2 |
-| Mixed open/closed | <0.001 / 1 | <0.001 / 2.25 | <0.001 / 2.75 |
-| Single shift | 2.28 / 1 | 2.47 / 1.000061035 | 18.64 / 2.000000015 |
-| Two shifts | 2.80 / 1 | 2.55 / 1.000061035 | 13.70 / 2.00000003 |
-| Reverse waves | 2.71 / 1 | 2.71 / 1 | 7.35 / 2.333333333 |
-| Long open path | 0.866 / 1 | 0.713 / 1 | 4.07 / 2.002604167 |
-| Equal swap | 1.19 / 1 | 1.08 / 1 | 3.08 / 2 |
-| Skew swap | 0.281 / 1 | 0.235 / 1.000244141 | 0.987 / 2 |
-| Coprime rotation | 25.64 / 1 | 25.56 / 1.000976563 | 0.159 / 2 |
+| Layout | Staged 0 B | Staged 4 KiB | Sequential reuse 4 KiB | Full snapshot |
+| --- | ---: | ---: | ---: | ---: |
+| Four-byte cycle (§2.1) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 | <0.001 / 2 |
+| Five/two exchange (§4.4) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 | <0.001 / 2 |
+| Two open paths | <0.001 / 1 | <0.001 / 2.4 | <0.001 / 2.4 | <0.001 / 3.2 |
+| Mixed open/closed | <0.001 / 1 | <0.001 / 2.25 | <0.001 / 2.25 | <0.001 / 2.75 |
+| Single shift | 2.28 / 1 | 2.47 / 1.000061035 | 2.24 / 1.000061035 | 18.64 / 2.000000015 |
+| Two shifts | 2.80 / 1 | 2.55 / 1.000061035 | 2.82 / 1.000061035 | 13.70 / 2.00000003 |
+| Reverse waves | 2.71 / 1 | 2.71 / 1 | 2.81 / 1 | 7.35 / 2.333333333 |
+| Long open path | 0.866 / 1 | 0.713 / 1 | 0.702 / 1 | 4.07 / 2.002604167 |
+| Equal swap | 1.19 / 1 | 1.08 / 1 | 1.07 / 1 | 3.08 / 2 |
+| Skew swap | 0.281 / 1 | 0.235 / 1.000244141 | 0.310 / 1.000244498 | 0.987 / 2 |
+| Coprime rotation | 25.64 / 1 | 25.56 / 1.000976563 | 22.39 / 1.125977069 | 0.159 / 2 |
 
 #### Paper-driver layouts
 
-| Layout | Staged 0 B | Staged 4 KiB | Full snapshot |
-| --- | ---: | ---: | ---: |
-| Equal swap | 1.12 / 1 | 1.10 / 1 | 3.45 / 2 |
-| Skew swap | 0.328 / 1 | 0.327 / 1.000244141 | 1.09 / 2 |
-| Near-equal swap | 203.47 / 1 | 203.65 / 1.00012207 | 3.18 / 2 |
-| Fibonacci swap | 360.34 / 1 | 1.86 / 1.000106963 | 2.28 / 2 |
-| Three blocks | 249.24 / 1 | 251.52 / 1.000133135 | 2.96 / 2 |
-| Random 16 | 89.00 / 1 | 12.01 / 1.000420808 | 0.421 / 2 |
-| Random 64 | 498.83 / 1 | 23.49 / 1.000128883 | 2.96 / 2 |
-| Random 256 | 5,600.89 / 1 | 483.16 / 1.000029524 | 18.91 / 2 |
-| Random 1024 | 26,779.13 / 1 | 8,770.70 / 1.000007366 | 77.15 / 2 |
-| Gaps 64 | 2.26 / 1 | 2.19 / 1 | 4.22 / 2.013906529 |
-| Capture-254 | 323.50 / 1 | 312.39 / 1 | 1,286.99 / 5.037678856 |
-| Capture-261 | 313.04 / 1 | 319.64 / 1 | 1,273.39 / 5.033572814 |
-| Capture-109 | 317.74 / 1 | 318.83 / 1 | 1,239.68 / 4.988567273 |
-| Locality equal swap | 0.002 / 1 | 0.002 / 1 | 0.002 / 2 |
-| Locality coprime swap | 0.404 / 1 | 0.182 / 1.062484741 | 0.002 / 2 |
-| Locality random 16 | 0.422 / 1 | 0.011 / 1.040054321 | 0.002 / 2 |
-| Locality random 256 | 1.44 / 1 | 0.102 / 1.062225342 | 0.039 / 2 |
-| Locality random 1024 | 1.19 / 1 | 0.450 / 1.062454224 | 0.997 / 2 |
-| Locality random units | 2.00 / 1 | 1.90 / 1.0625 | 4,717.26 / 2 |
-| Appendix A long shift | 188.36 / 1 | 188.66 / 1.000000954 | 934.87 / 2.00000006 |
+| Layout | Staged 0 B | Staged 4 KiB | Sequential reuse 4 KiB | Full snapshot |
+| --- | ---: | ---: | ---: | ---: |
+| Equal swap | 1.12 / 1 | 1.10 / 1 | 2.36 / 1 | 3.45 / 2 |
+| Skew swap | 0.328 / 1 | 0.327 / 1.000244141 | 0.280 / 1.000244498 | 1.09 / 2 |
+| Near-equal swap | 203.47 / 1 | 203.65 / 1.00012207 | 154.57 / 1.250122182 | 3.18 / 2 |
+| Fibonacci swap | 360.34 / 1 | 1.86 / 1.000106963 | 1.24 / 1.310536751 | 2.28 / 2 |
+| Three blocks | 249.24 / 1 | 251.52 / 1.000133135 | 16.04 / 1.181951648 | 2.96 / 2 |
+| Random 16 | 89.00 / 1 | 12.01 / 1.000420808 | 0.463 / 1.705219709 | 0.421 / 2 |
+| Random 64 | 498.83 / 1 | 23.49 / 1.000128883 | 1.74 / 1.236691715 | 2.96 / 2 |
+| Random 256 | 5,600.89 / 1 | 483.16 / 1.000029524 | 14.34 / 1.0571977 | 18.91 / 2 |
+| Random 1024 | 26,779.13 / 1 | 8,770.70 / 1.000007366 | 75.87 / 1.016125333 | 77.15 / 2 |
+| Gaps 64 | 2.26 / 1 | 2.19 / 1 | 2.53 / 1 | 4.22 / 2.013906529 |
+| Capture-254 | 323.50 / 1 | 312.39 / 1 | 317.75 / 1 | 1,286.99 / 5.037678856 |
+| Capture-261 | 313.04 / 1 | 319.64 / 1 | 318.72 / 1 | 1,273.39 / 5.033572814 |
+| Capture-109 | 317.74 / 1 | 318.83 / 1 | 317.74 / 1 | 1,239.68 / 4.988567273 |
+| Locality equal swap | 0.002 / 1 | 0.002 / 1 | 0.001 / 1.5 | 0.002 / 2 |
+| Locality coprime swap | 0.404 / 1 | 0.182 / 1.062484741 | 0.002 / 2.062454224 | 0.002 / 2 |
+| Locality random 16 | 0.422 / 1 | 0.011 / 1.040054321 | 0.007 / 1.448165894 | 0.002 / 2 |
+| Locality random 256 | 1.44 / 1 | 0.102 / 1.062225342 | 0.063 / 1.601837158 | 0.039 / 2 |
+| Locality random 1024 | 1.19 / 1 | 0.450 / 1.062454224 | 0.273 / 1.573959351 | 0.997 / 2 |
+| Locality random units | 2.00 / 1 | 1.90 / 1.0625 | 3.65 / 1.561676025 | 4,717.26 / 2 |
+| Appendix A long shift | 188.36 / 1 | 188.66 / 1.000000954 | 188.96 / 1.000000954 | 934.87 / 2.00000006 |
 
 Reverse waves cover the built-in Reverse waves layout, Gaps 64, and the three capture layouts at both capacities. Capture-254 uses 74 waves and 3,132 `memmove` calls. These plans use zero bytes of caller-provided scratch.
 
@@ -318,29 +320,59 @@ Peak scratch is the largest simultaneously used scratch region. Scratch and mana
 
 </details>
 
-### Sequential reuse at 4 KiB
+### Sequential reuse details
 
-These runs use thresholds of 4,096, 256, and 32 KiB before the final snapshot. Every row has a 4 KiB peak. Each cell shows elapsed milliseconds / WA from the sequential-reuse trial. The main comparison gives the zero-budget and terminal-snapshot measurements.
+The table reports the actual number of stages and peak scratch for the runs in the sequential-reuse column.
 
 ```sh
+./bench_relocate --first-return-builtin 4194304 262144 32768
 python3 bench_paper.py --first-return --scratch-bytes 4096 \
-    --threshold-kib 4096 --threshold-kib 256 --threshold-kib 32 \
-    --execute 'Fibonacci swap' --execute 'Random 256' --execute 'Random 1024'
+    --threshold-kib 4096 --threshold-kib 256 --threshold-kib 32 --execute-all
 ```
 
-| Layout | Sequential reuse 4 KiB | Full snapshot |
-| --- | ---: | ---: |
-| Fibonacci swap | 2.04 / 1.310536751 | 2.36 / 2 |
-| Random 256 | 14.54 / 1.0571977 | 18.96 / 2 |
-| Random 1024 | 75.29 / 1.016125333 | 78.66 / 2 |
+<details>
+<summary>Built-in layouts with sequential-reuse thresholds</summary>
+
+| Layout | Stages | Plan (µs) | Records | Peak (B) | Scratch writes (B) | Managed writes (B) | Managed ranges | Full snapshot (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Four-byte cycle (§2.1) | 4 | 8.68 | 16 | 4 | 4 | 4 | 2 | <0.001 |
+| Five/two exchange (§4.4) | 4 | 1.20 | 16 | 7 | 7 | 7 | 2 | <0.001 |
+| Two open paths | 1 | 1.34 | 8 | 7 | 7 | 5 | 2 | <0.001 |
+| Mixed open/closed | 1 | 1.33 | 10 | 20 | 20 | 16 | 4 | <0.001 |
+| Single shift | 1 | 0.85 | 6 | 4,096 | 4,096 | 67,108,864 | 67,104,770 | 18.61 |
+| Two shifts | 1 | 3.45 | 12 | 4,096 | 4,096 | 67,108,864 | 67,104,770 | 13.75 |
+| Reverse waves | 1 | 23.34 | 14 | 0 | 0 | 50,331,648 | 14 | 7.52 |
+| Long open path | 1 | 5.20 | 10 | 0 | 0 | 25,165,824 | 25,165,824 | 2.05 |
+| Equal swap | 1 | 3.22 | 4 | 0 | 0 | 33,554,432 | 33,554,432 | 2.97 |
+| Skew swap | 4 | 5.13 | 24 | 4,096 | 4,099 | 16,777,220 | 16,773,126 | 1.06 |
+| Coprime rotation | 4 | 4.22 | 24 | 4,096 | 266,241 | 4,456,448 | 3,928,196 | 0.167 |
+
+</details>
 
 <details>
-<summary>Sequential-reuse details</summary>
+<summary>Paper-driver layouts with sequential-reuse thresholds</summary>
 
-| Layout | Plan (µs) | Records | Scratch writes (B) | Managed writes (B) | Managed ranges | Full snapshot (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci swap | 14.08 | 54 | 3,752,237 | 27,907,470 | 6,854 | 2.36 |
-| Random 256 | 1,440.43 | 12,708 | 3,901,914 | 140,263,545 | 64,149 | 18.96 |
-| Random 1024 | 6,233.77 | 54,936 | 4,478,652 | 559,701,176 | 388,072 | 78.66 |
+| Layout | Stages | Plan (µs) | Records | Peak (B) | Scratch writes (B) | Managed writes (B) | Managed ranges | Full snapshot (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | 1 | 4.50 | 4 | 0 | 0 | 33,554,432 | 33,554,432 | 3.72 |
+| Skew swap | 4 | 17.94 | 24 | 4,096 | 4,099 | 16,777,220 | 16,773,126 | 1.09 |
+| Near-equal swap | 4 | 2.97 | 26 | 4,096 | 4,198,402 | 37,748,739 | 29,358,087 | 3.14 |
+| Fibonacci swap | 4 | 6.44 | 54 | 4,096 | 3,752,237 | 27,907,470 | 6,854 | 2.26 |
+| Three blocks | 4 | 14.57 | 56 | 4,096 | 2,800,305 | 33,554,464 | 2,799,647 | 2.69 |
+| Random 16 | 4 | 82.86 | 622 | 4,096 | 3,248,939 | 12,453,546 | 7,544 | 0.432 |
+| Random 64 | 4 | 155.90 | 2,712 | 4,096 | 3,758,579 | 35,496,482 | 12,165 | 3.13 |
+| Random 256 | 4 | 740.78 | 12,708 | 4,096 | 3,901,914 | 140,263,545 | 64,149 | 19.00 |
+| Random 1024 | 4 | 3,046.94 | 54,936 | 4,096 | 4,478,652 | 559,701,176 | 388,072 | 77.16 |
+| Gaps 64 | 1 | 621.78 | 9,033 | 0 | 0 | 36,601,945 | 9,033 | 3.75 |
+| Capture-254 | 1 | 921.06 | 3,132 | 0 | 0 | 4,023,140,352 | 3,132 | 1,281.45 |
+| Capture-261 | 1 | 941.26 | 2,326 | 0 | 0 | 4,027,624,448 | 2,326 | 1,267.22 |
+| Capture-109 | 1 | 555.15 | 1,823 | 0 | 0 | 4,072,341,504 | 1,823 | 1,233.69 |
+| Locality equal swap | 3 | 4.91 | 12 | 4,096 | 32,768 | 65,536 | 16 | 0.002 |
+| Locality coprime swap | 4 | 1.73 | 22 | 4,096 | 36,862 | 98,303 | 14,357 | 0.002 |
+| Locality random 16 | 4 | 25.97 | 328 | 2,773 | 15,998 | 78,909 | 517 | 0.002 |
+| Locality random 256 | 4 | 283.31 | 4,634 | 4,078 | 21,760 | 83,218 | 4,132 | 0.040 |
+| Locality random 1024 | 4 | 1,154.62 | 18,124 | 4,093 | 20,854 | 82,297 | 14,044 | 1.43 |
+| Locality random units | 4 | 85,746.34 | 458,748 | 4,096 | 20,454 | 81,892 | 81,892 | 4,736.53 |
+| Appendix A long shift | 1 | 5.74 | 6 | 4,096 | 4,096 | 4,294,967,296 | 16,777,202 | 928.43 |
 
 </details>

@@ -328,9 +328,11 @@ static void builtin_cases(const first_return_bench *first_return)
         print_header(0);
     for (size_t i = 0; i < COUNT(cases); ++i) {
         if (first_return) {
-            first_return_bench zero = *first_return;
-            zero.options.scratch_bytes = 0;
-            measure_first_return(cases[i].name, cases[i].moves, cases[i].count, &zero);
+            if (!first_return->options.threshold_count) {
+                first_return_bench zero = *first_return;
+                zero.options.scratch_bytes = 0;
+                measure_first_return(cases[i].name, cases[i].moves, cases[i].count, &zero);
+            }
             measure_first_return(cases[i].name, cases[i].moves, cases[i].count, first_return);
         } else {
             measure(cases[i].name, cases[i].moves, cases[i].count, 0);
@@ -350,6 +352,18 @@ static size_t read_number(const char **cursor, const char *delimiters)
         fail("Invalid number in benchmark input.\n");
     *cursor = end;
     return (size_t)value;
+}
+
+static size_t *read_thresholds(size_t count, char *const *arguments)
+{
+    size_t *thresholds = count ? malloc(count * sizeof(*thresholds)) : NULL;
+    if (count && !thresholds)
+        require_success(IR_NOMEM);
+    for (size_t i = 0; i < count; ++i) {
+        const char *argument = arguments[i];
+        thresholds[i] = read_number(&argument, "");
+    }
+    return thresholds;
 }
 
 /* Each layout is a name line, a record count (and unit for first-return),
@@ -407,9 +421,16 @@ int main(int argc, char **argv)
 {
     if (argc == 1)
         builtin_cases(NULL);
-    else if (argc == 2 && strcmp(argv[1], "--first-return-builtin") == 0) {
-        const first_return_bench bench = { .options = { .unit_bytes = 1, .scratch_bytes = 4096 }, .runs = 3 };
+    else if (argc >= 2 && strcmp(argv[1], "--first-return-builtin") == 0) {
+        size_t count = (size_t)(argc - 2);
+        size_t *thresholds = read_thresholds(count, argv + 2);
+        const first_return_bench bench = {
+            .options = { .unit_bytes = 1, .scratch_bytes = 4096,
+                         .thresholds = thresholds, .threshold_count = count },
+            .runs = 3
+        };
         builtin_cases(&bench);
+        free(thresholds);
     } else if (argc == 2 && strcmp(argv[1], "--stdin") == 0)
         input_cases(0, 0, 0, 0, NULL);
     else if (argc == 2 && strcmp(argv[1], "--plan-only") == 0)
@@ -428,13 +449,7 @@ int main(int argc, char **argv)
                              strcmp(argv[1], "--paper-policy") == 0)) {
         const char *scratch_arg = argv[2], *runs_arg = argv[3];
         size_t count = (size_t)(argc - 4);
-        size_t *thresholds = count ? malloc(count * sizeof(*thresholds)) : NULL;
-        if (count && !thresholds)
-            require_success(IR_NOMEM);
-        for (size_t i = 0; i < count; ++i) {
-            const char *arg = argv[i + 4];
-            thresholds[i] = read_number(&arg, "");
-        }
+        size_t *thresholds = read_thresholds(count, argv + 4);
         first_return_bench bench = {
             .options = { .scratch_bytes = read_number(&scratch_arg, ""),
                          .thresholds = thresholds, .threshold_count = count },
@@ -444,6 +459,6 @@ int main(int argc, char **argv)
         input_cases(0, 0, 0, 0, &bench);
         free(thresholds);
     } else
-        fail("Usage: bench_relocate [--stdin | --plan-only | --first-return-builtin | --parallel WORKERS SCRATCH_BYTES | "
+        fail("Usage: bench_relocate [--stdin | --plan-only | --first-return-builtin [THRESHOLD_BYTES ...] | --parallel WORKERS SCRATCH_BYTES | "
              "--bulk SCRATCH_BYTES | {--first-return|--paper-policy} SCRATCH_BYTES RUNS [THRESHOLD_BYTES ...]]\n");
 }
