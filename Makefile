@@ -1,25 +1,23 @@
-CC ?= cc
-CFLAGS ?= -O2 -Wall -Wextra -Wpedantic
-PYTHON ?= python3
-THREAD_FLAGS ?= -pthread
+CXX ?= c++
+CXXFLAGS ?= -O2 -Wall -Wextra -Wpedantic
+SOURCES = planner.cpp mapping.cpp plan.cpp compiler.cpp blocking.cpp execute.cpp
+HEADERS = relocation.hpp planner.hpp path.hpp compiler.hpp
 
-.PHONY: all test bench bench-paper clean
-all: test_relocate
+all: example
 
-test_relocate: relocate.c relocate_reference.c test_relocate.c relocate.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(THREAD_FLAGS) $(LDFLAGS) $(filter %.c,$^) $(LDLIBS) -o $@
+example tests: %: %.cpp $(SOURCES) $(HEADERS)
+	$(CXX) -std=c++17 $(CXXFLAGS) $< $(SOURCES) -o $@
 
-bench_relocate: relocate.c relocate_reference.c bench_relocate.c relocate.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(THREAD_FLAGS) $(LDFLAGS) $(filter %.c,$^) $(LDLIBS) -o $@
+example_omp tests_omp: %_omp: %.cpp $(SOURCES) $(HEADERS)
+	$(CXX) -std=c++17 $(CXXFLAGS) -fopenmp $< $(SOURCES) -o $@
 
-test: test_relocate
-	./test_relocate
+test: tests
+	./tests
 
-bench: bench_relocate
-	./bench_relocate --first-return-builtin
-
-bench-paper: bench_relocate
-	$(PYTHON) bench_paper.py --first-return --paper-policy
+test-omp: tests_omp
+	OMP_DYNAMIC=FALSE ./tests_omp
 
 clean:
-	$(RM) test_relocate bench_relocate
+	rm -f example example_omp tests tests_omp
+
+.PHONY: all test test-omp clean

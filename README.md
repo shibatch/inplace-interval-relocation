@@ -1,378 +1,374 @@
-# In-place interval relocation in C
+# In-place interval relocation in C++17
 
-This C11 sample builds compressed first-return plans for overlapping byte ranges and executes them on one thread. It follows the single-snapshot and sequential-reuse policies in Section 6 of Naoki Shibata’s December 26, 2026 working draft of *Compressed Planning for In-Place Interval Relocation: Unit Write Amplification and Bounded-Scratch Parallelism*. The input lists are distributed with the first arXiv version. [arXiv:2612.41375](https://arxiv.org/abs/2612.41375)
+Move several byte ranges in one buffer, even when a destination overlaps another source. Each move reads the original bytes. Positions outside the destinations keep their values. Build the plan once and reuse it on buffers with the same layout.
 
 ## Quick start
 
-Run the tests with a C11 compiler and GNU Make. The command below builds the library and benchmark without thread support.
-
 ```sh
-make -B CPPFLAGS=-DIR_NO_THREADS THREAD_FLAGS= test bench_relocate
-```
-
-Save this example as `example.c` in the repository root.
-
-```c
-#include <stdio.h>
-#include "relocate.h"
-
-int main(void)
-{
-    char buffer[] = "ABCDEFG";
-    unsigned char scratch[4];
-    const ir_move moves[] = {
-        { 0, 2, 2 },
-        { 2, 0, 2 },
-        { 4, 5, 2 }
-    };
-    const ir_stage_options options = { .unit_bytes = 1, .scratch_bytes = sizeof(scratch) };
-    ir_staged_plan *plan = NULL;
-    ir_status status = ir_staged_plan_build(&plan, sizeof(buffer), moves,
-                                           sizeof(moves) / sizeof(moves[0]), &options);
-    if (status == IR_OK)
-        status = ir_staged_plan_execute(plan, buffer, sizeof(buffer), scratch, sizeof(scratch));
-    ir_staged_plan_destroy(plan);
-    if (status != IR_OK)
-        return 1;
-
-    puts(buffer);
-    return 0;
-}
-```
-
-```sh
-cc -std=c11 -O2 -DIR_NO_THREADS example.c relocate.c -o example
+make
 ./example
 ```
 
-The example prints `CDABEEF`.
+The default build needs a C++17 compiler and GNU Make. The [example](example.cpp) first prints `CDCAB`, then checks a larger swap. Here is the first operation on its own.
 
-## API
+```cpp
+#include "relocation.hpp"
+#include <iostream>
+#include <string>
 
-Each `ir_move` is `{src, dst, length}` in bytes. Source ranges must be pairwise disjoint, as must destination ranges. Source and destination ranges may overlap each other. Every range must fit the declared buffer size, with positive length. Gaps, identity moves, and empty move lists are valid. Source offsets, destination offsets, lengths, and intermediate thresholds must align to `unit_bytes`.
+int main() {
+    std::string data = "ABCDE";
+    const relocation::Plan plan(data.size(), {{0, 3, 2}, {2, 0, 2}});
+    plan.execute(data.data(), data.size());
+    std::cout << data << '\n';
+}
+```
 
-- `ir_staged_plan_build(&plan, buffer_size, moves, count, &options)` builds the reusable plan without accessing payload. `scratch_bytes` is the available capacity, rounded down to a whole transfer unit. `thresholds` is an optional strictly decreasing list of byte thresholds above that capacity. With zero capacity, the planner performs complete reduction. A partial layout uses reverse waves when they cover every move within the planning budget, with the terminal policy as the fallback. The plan owns its metadata and can outlive the move and threshold arrays.
-- `ir_staged_plan_build_paper(&plan, buffer_size, moves, count, &options)` uses the exact Section 6 policy, including a single terminal stage for partial layouts.
-- `ir_staged_plan_get_stats(plan)` reports peak scratch, cumulative scratch saves and bytes, final snapshot size, managed writes and ranges, plan records, and the number of reverse waves. `counts_saturated` indicates a cumulative integer counter exceeded `UINTMAX_MAX`.
-- `ir_staged_plan_execute(plan, buffer, buffer_size, scratch, scratch_size)` applies the plan on the caller’s thread. Supply at least `peak_scratch_bytes` of caller-owned storage disjoint from the payload. Pass `NULL, 0` when peak scratch is zero. The same plan can execute on multiple buffers with the same initial layout. An error leaves the payload unchanged.
-- `ir_staged_plan_destroy(plan)` frees the plan. Passing `NULL` is safe.
+Each move is `{source, destination, length}` in bytes. The original `AB` goes to offsets 3–4 and the original `CD` goes to 0–1. Offset 2 keeps its original `C`. Calling `memmove` in the order given would overwrite the original `D` before the second move reads it.
 
-The status codes are `IR_OK`, `IR_INVALID` for invalid arguments or ranges, and `IR_NOMEM` for allocation failures. The declarations are in [`relocate.h`](relocate.h). The original complete-plan entry points and full-snapshot reference are also available there.
+## Use in your project
+
+Copy the four `.hpp` files and the six implementation files listed below. Include [relocation.hpp](relocation.hpp) in your code. The other headers are internal. For example, save the snippet above as `main.cpp` and compile it alongside the implementation.
+
+```sh
+c++ -std=c++17 -O2 main.cpp planner.cpp mapping.cpp plan.cpp compiler.cpp blocking.cpp execute.cpp -o myapp
+./myapp
+```
+
+The serial implementation uses only the C++ standard library. You can omit the example, tests, benchmarks, scripts and Makefile. To use OpenMP with GCC, add `-fopenmp` when compiling **all** translation units and linking.
+
+- Keep every range inside the buffer and use positive lengths. Sources must be pairwise disjoint. Destinations must also be pairwise disjoint. Overlap between the two families is allowed.
+- The constructor checks the layout and owns the compiled plan. The move list may go out of scope. Execution modifies the supplied buffer in place.
+- Use byte buffers or data safe to copy as bytes. The executor does not invoke C++ move constructors, adjust pointers or manage object lifetimes.
+
+## Choosing a scratch budget
+
+Given a buffer of `n` bytes and a `std::vector<relocation::Move> moves`, choose one of these plans.
+
+```cpp
+const relocation::Plan cycle(n, moves);
+const relocation::Plan snapshot(n, moves, 4096);
+const relocation::Plan reuse(n, moves, 4096, {4194304, 262144, 32768});
+```
+
+| Policy | How it uses scratch | When to try it |
+| --- | --- | --- |
+| Cycle | Complete reduction and a private temporary | No external payload buffer |
+| Snapshot | Save the surviving starts together and replay paths backward | Write each moved destination once |
+| Reuse | Process slices with the same slot and carry residual moves to later stages | Permit extra writes to reduce the number of small copies |
+
+Use Reuse on closed layouts where the source and destination unions agree. Partial layouts skip the intermediate stages. Thresholds must decrease and exceed the slot capacity. The optional fifth argument is the unit size in bytes, default 1. Align offsets, lengths and thresholds to this unit. Capacity rounds down to whole units. The optional sixth argument selects the partial-layout policy. The seventh controls loop blocking.
+
+```cpp
+#ifdef _OPENMP
+std::vector<unsigned char> slots(4 * 4096);
+reuse.executeParallel(data, n, slots.data(), slots.size(), 4096, 4);
+#else
+std::vector<unsigned char> scratch(4096);
+reuse.execute(data, n, scratch.data(), scratch.size());
+#endif
+```
+
+Keep scratch separate from the payload and provide at least `peakScratch()` bytes per worker. A zero peak permits omitting scratch in serial calls. Invalid layouts or insufficient capacity raise `std::invalid_argument`. Compile every translation unit with the same OpenMP setting.
 
 ## Execution and planning costs
 
-Reduction stops as soon as the active domain falls within the current threshold. The planner checks after emissions, merges and individual contractions, and shortens a batch of repeated contractions at the threshold. Each surviving label keeps its width and first-return path. Node endpoint annotations give the original addresses for residual translations.
+The planner represents paths by concatenation and repetition. A loop calls its body with a shifted data pointer and the same scratch pointer. An instruction stored once may execute millions of times. For R intervals of maximum length L in units, the basic plan has P = O(R² log(1 + L)) records and takes O(R log(1 + R) + P) time to construct. Reuse can invoke the planner at several stages.
 
-- **Reverse waves.** For partial layouts, begin at the destination-only ranges and work backward toward the sources. Each wave copies into ranges whose values are no longer needed. If the waves cover the entire moved volume within the planning budget, the executor uses the resulting `memmove` records. It writes each moved byte once and needs zero caller-provided scratch.
-- **Single snapshot.** At the final threshold, the surviving domain fits in scratch. Save all active starting intervals first. Then walk each path backward, sourcing the first edge from scratch and skipping virtual stores. Cycle groups emitted by reduction are handled separately. Total logical writes are `V + Q`, where `V` is the moved volume and `Q` is the final snapshot size.
-- **Sequential reuse.** At each intermediate threshold in a closed layout, split wide paths into slices that fit the same scratch buffer. Save the last source in a slice, copy backward through the interior, then put the saved value back at the slice’s start. The start-to-end translation becomes a residual move for the next stage. A one-edge path is deferred directly. The endpoint continues to hold its old value until the next stage.
+| Counter | Interpretation |
+| --- | --- |
+| `transfers()` | Dynamic contiguous copies, including private saves |
+| `managedWA()` | Managed bytes written divided by moved bytes |
+| `inclusiveWA()` | Managed and external scratch bytes written divided by moved bytes |
+| `peakScratch()` | Largest required external payload slot in bytes |
 
-Let `T` be the cumulative width of intermediate paths with at least two edges, counted once per stage. The total logical write bound is `V + 2T + Q`. Peak scratch stays within the selected capacity even when a threshold is much larger. The benchmark reports logical write counts and amplification. Range counts follow the paper’s model for first-return execution and count coalesced `memmove` calls for reverse waves.
+WA excludes private-word saves. Both ratios are undefined for zero moved volume. Plan storage, interpreter stacks and worker temporaries are separate from payload scratch. Logical bytes written do not measure cache misses or DRAM traffic.
 
-With `R` intervals of maximum length `L`, a reduction to a checkpoint uses `P = O(R² log(1 + L))` records, `O(R log(1 + R) + P)` planning time and `O(R + P)` metadata. Reverse-wave planning stays within the same bounds by limiting the number of frontiers according to `R` and the compressed plan size. A multistage plan retains the per-stage DAGs and descriptors, so construction and storage sum over those stages. The executor uses caller-owned payload scratch and a traversal stack bounded by the largest stage DAG depth.
+## Source guide and tests
 
-## Reproduce the paper counts
-
-`make bench-paper` builds the single-snapshot plans without allocating payloads. It reads the exact interval lists from the [arXiv reproduction ZIP](https://arxiv.org/src/2612.41375v1/anc/interval_relocation_reproduction.zip). Capture layouts use the reported transfer unit and map each original pool into a distinct range of the buffer.
+| File | Purpose |
+| --- | --- |
+| [example.cpp](example.cpp) | Partial relocation and a swap with a short final slice |
+| [mapping.cpp](mapping.cpp) | Validate ranges and complete partial mappings |
+| [planner.cpp](planner.cpp) | PlanRelocation, including merging and accelerated contraction |
+| [plan.cpp](plan.cpp) | Select stages, carry residual moves and compute counters |
+| [compiler.cpp](compiler.cpp) and [blocking.cpp](blocking.cpp) | Compile paths into copies and loops and widen eligible transfers |
+| [execute.cpp](execute.cpp) | Serial replay and optional parallel replay |
 
 ```sh
-make bench-paper
-python3 bench_paper.py --first-return --paper-policy --scratch-bytes 4096 \
-    --threshold-kib 4096 --threshold-kib 256 --threshold-kib 32
+make test
+make example_omp && ./example_omp
+make test-omp
 ```
 
-<details>
-<summary>Paper Table 1 · Single snapshot with 4 KiB capacity</summary>
+Only the last two commands require OpenMP. The tests compare the result with simultaneous copies from the original input on 20,000 randomized layouts and targeted cases.
 
-| Layout | Unit (B) | Scratch used (B) | Active paths | Cycle groups | Plan records | Managed ranges | Mean width (B) | Amplification |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Equal swap | 1 | 0 | 0 | 1 | 4 | 33,554,432 | 1.00 | 1.0000000 |
-| Skew swap | 1 | 4,096 | 2 | 0 | 6 | 16,773,123 | 1.00 | 1.0002441 |
-| Near-equal swap | 1 | 4,096 | 2 | 0 | 8 | 33,546,245 | 1.00 | 1.0001221 |
-| Fibonacci swap | 1 | 2,584 | 2 | 0 | 42 | 17,711 | 1,364.00 | 1.0001070 |
-| Three blocks | 1 | 4,095 | 3 | 0 | 30 | 30,713,242 | 1.00 | 1.0001331 |
-| Random 16 | 1 | 3,875 | 16 | 0 | 526 | 1,154,238 | 7.98 | 1.0004208 |
-| Random 64 | 1 | 4,091 | 64 | 0 | 2,328 | 1,238,239 | 25.63 | 1.0001289 |
-| Random 256 | 1 | 4,026 | 241 | 0 | 11,178 | 15,086,229 | 9.04 | 1.0000295 |
-| Random 1024 | 1 | 4,090 | 833 | 0 | 48,854 | 202,276,698 | 2.74 | 1.0000074 |
-| Gaps 64 | 1 | 4,095 | 177 | 0 | 6,916 | 4,184,479 | 8.75 | 1.0001119 |
-| Capture-254 | 4 | 4,096 | 230 | 0 | 16,800 | 406,990,027 | 9.89 | 1.0000010 |
-| Capture-261 | 8 | 4,088 | 187 | 2 | 18,038 | 274,392,334 | 14.68 | 1.0000010 |
-| Capture-109 | 16 | 4,096 | 107 | 0 | 10,462 | 162,824,535 | 25.01 | 1.0000010 |
+This research sample accompanies Naoki Shibata’s *Compressed Planning for In-Place Interval Relocation: Unit Write Amplification and Bounded-Scratch Parallelism*. The [original preprint](https://arxiv.org/abs/2612.41375) predates this C++17 version.
 
-</details>
-
-<details>
-<summary>Paper Table 2 · Random 1024 with 4 KiB capacity and sequential reuse</summary>
-
-The thresholds below precede the final 4 KiB step. Scratch writes and managed writes are cumulative byte counts.
-
-| Intermediate thresholds (KiB) | Peak scratch (B) | Scratch writes (B) | Managed writes (B) | Managed ranges | Amplification |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| None | 4,090 | 4,090 | 555,226,614 | 202,276,698 | 1.000007 |
-| 64 | 4,090 | 69,594 | 555,292,118 | 16,869,795 | 1.000243 |
-| 256 | 4,096 | 266,213 | 555,488,737 | 4,455,435 | 1.000952 |
-| 1,024 | 4,096 | 1,052,276 | 556,274,800 | 1,512,642 | 1.003783 |
-| 4,096 | 4,096 | 4,196,690 | 559,419,214 | 1,849,994 | 1.015110 |
-| 1,024 / 64 | 4,096 | 1,116,410 | 556,338,934 | 1,185,452 | 1.004014 |
-| 4,096 / 256 / 32 | 4,096 | 4,478,652 | 559,701,176 | 388,072 | 1.016125 |
-| 16,384 / 1,024 / 64 | 4,096 | 17,790,357 | 573,012,881 | 256,150 | 1.064076 |
-
-</details>
+[Single-thread benchmarks](#single-thread-benchmarks) · [OpenMP benchmarks](#openmp-benchmarks) · [Detailed benchmark data](#detailed-benchmark-data) · [Optional measurement scripts](bench/README.md)
 
 ## Single-thread benchmarks
 
-The built-in suite and all 20 archive-backed or generated paper-driver layouts were measured with capacities of **0 B** and **4 KiB (4,096 B)**. After enabling reverse waves in the staged planner, we repeated the built-in suite and the five partial layouts in the paper driver. The planner can choose reverse waves at either capacity. **WA** is logical write amplification, `(managed writes + scratch writes) / moved bytes`.
+The layout names describe adjacent exchanges (Equal, Skew, Near-equal, Fibonacci and Coprime), a three-block permutation and deterministic shuffles of unequal intervals (Random). Random 1024 means a shuffle of 1,024 unequal intervals.
 
-Execution values are means of three wall-clock calls on Linux with an AMD Ryzen 9 7950X and GCC 15.2 at `-O2`, built with `IR_NO_THREADS`. Plan construction is timed separately and the execution calls reuse the plan. For **Full snapshot**, the benchmark allocates and initializes a full-size temporary buffer before timing and frees it afterward. Its time includes range validation, copying the entire input into that buffer, and copying the required ranges out. Its WA is `(buffer size + moved bytes) / moved bytes`. The detailed tables give the copy volume per call and the reference timing from each benchmark pass.
+**Random 1024** illustrates why transfer width matters. With 4 KiB available, Snapshot leaves 833 active paths and issues 202,277,531 transfers. Reuse issues 392,537 with the same capacity. The full-buffer reference uses 555,226,614 bytes of scratch.
 
-```sh
-make -B CPPFLAGS=-DIR_NO_THREADS THREAD_FLAGS= bench
-python3 bench_paper.py --first-return --scratch-bytes 0 --execute-all
-python3 bench_paper.py --first-return --scratch-bytes 4096 --execute-all
-```
+**Fibonacci swap** illustrates a different tradeoff. Snapshot and Rotate issue nearly the same number of copies. Snapshot writes about one third as many logical bytes including scratch. Rotate was faster in both CPU builds.
 
-The capture layouts can require about 31 GiB of memory during the full-snapshot comparison. The paper driver runs one layout at a time and accepts `--execute 'LAYOUT'` to select individual layouts.
+The test environment was a virtualized x86-64 Linux host reporting AMD EPYC 9V74, GCC 14.2 and glibc 2.41. Serial runs used logical CPU 2, `-O3 -fno-builtin-memmove`, 64-byte aligned buffers and a monotonic clock. Every trial starts from deterministic data. We checked all bytes after each call. Initialization, checking and destruction are outside timing. Fresh plans are built before execution. Build, execution and total times are summarized independently.
+
+Times are in milliseconds. Ranges show Q1–Q3 using inclusive interpolation. One warm-up per method precedes five trials unless otherwise indicated. The order rotates each round.
 
 ### Execution time and write amplification
 
-Each cell shows elapsed milliseconds / WA. For Full snapshot, the table averages the reference timings from the two capacity trials. The reference uses its own full-size buffer in both trials.
+Each cell gives **execution ms / inclusive WA**. Cycle uses no external scratch. Snapshot and Reuse have a 4 KiB limit. The standard copy build uses the system routines. Rows from the policy, comparison and extra suites are labeled separately. A dash means the case was omitted.
 
-The sequential-reuse column reports a separate 4 KiB run for every layout, using intermediate thresholds of 4,096, 256, and 32 KiB. Partial layouts use the same reverse-wave or terminal policy when these thresholds are supplied.
+| Suite | Layout | Cycle | Snapshot | Reuse | Full |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Policy | Coprime rotation | 69.028 / 1.000000 | 0.229 / 1.500000 | 0.232 / 1.563477 | — |
+| Policy | Skew swap | 0.942 / 1.000000 | 1.012 / 1.000244 | 0.952 / 1.000244 | — |
+| Policy | Equal swap | 110.205 / 1.000000 | 6.820 / 1.500000 | 7.755 / 1.500000 | — |
+| Policy | Fibonacci swap | 2,400.725 / 1.000000 | 9.082 / 1.000107 | 4.188 / 1.310537 | — |
+| Policy | Random 16 | 613.252 / 1.000000 | 50.841 / 1.000421 | 1.866 / 1.705220 | — |
+| Comparison | Coprime rotation | — | 0.220 / 1.500000 | 0.284 / 1.563477 | 0.638 / 2.000000 |
+| Comparison | Equal swap | — | 6.399 / 1.500000 | 7.652 / 1.500000 | 9.143 / 2.000000 |
+| Comparison | Fibonacci swap | — | 7.738 / 1.000107 | 5.939 / 1.310537 | 6.948 / 2.000000 |
+| Comparison | Random 1024 | — | 34,426.925 / 1.000007 | 183.133 / 1.016125 | 131.975 / 2.000000 |
+| Extra | Near-equal swap | — | 5.401 / 1.500000 | 5.395 / 1.625122 | 9.598 / 2.000000 |
+| Extra | Three blocks | — | 738.502 / 1.000133 | 38.080 / 1.181952 | 7.843 / 2.000000 |
+| Extra | Random 64 | — | 110.093 / 1.000129 | 7.605 / 1.236692 | 9.641 / 2.000000 |
+| Extra | Random 256 | — | 1,797.511 / 1.000030 | 37.410 / 1.057198 | 48.990 / 2.000000 |
 
-#### Built-in layouts
+### Specialized rotation and logical writes
 
-| Layout | Staged 0 B | Staged 4 KiB | Sequential reuse 4 KiB | Full snapshot |
-| --- | ---: | ---: | ---: | ---: |
-| Four-byte cycle (§2.1) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 | <0.001 / 2 |
-| Five/two exchange (§4.4) | <0.001 / 1 | <0.001 / 2 | <0.001 / 2 | <0.001 / 2 |
-| Two open paths | <0.001 / 1 | <0.001 / 2.4 | <0.001 / 2.4 | <0.001 / 3.2 |
-| Mixed open/closed | <0.001 / 1 | <0.001 / 2.25 | <0.001 / 2.25 | <0.001 / 2.75 |
-| Single shift | 2.28 / 1 | 2.47 / 1.000061035 | 2.24 / 1.000061035 | 18.64 / 2.000000015 |
-| Two shifts | 2.80 / 1 | 2.55 / 1.000061035 | 2.82 / 1.000061035 | 13.70 / 2.00000003 |
-| Reverse waves | 2.71 / 1 | 2.71 / 1 | 2.81 / 1 | 7.35 / 2.333333333 |
-| Long open path | 0.866 / 1 | 0.713 / 1 | 0.702 / 1 | 4.07 / 2.002604167 |
-| Equal swap | 1.19 / 1 | 1.08 / 1 | 1.07 / 1 | 3.08 / 2 |
-| Skew swap | 0.281 / 1 | 0.235 / 1.000244141 | 0.310 / 1.000244498 | 0.987 / 2 |
-| Coprime rotation | 25.64 / 1 | 25.56 / 1.000976563 | 22.39 / 1.125977069 | 0.159 / 2 |
+Rotate swaps equal tiles and continues on the residual pair of blocks. Full copies the entire payload to separate storage and scatters it back. Wave implements a one-byte left rotation one transfer at a time. Left uses one byte of scratch. The three exchanges below use up to 4 KiB. The counting build checks the addresses and lengths of the Equal transfers in execution order.
 
-#### Paper-driver layouts
+| Layout | Method | Transfers | Managed B | Scratch B | Managed WA | Inclusive WA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | Rotate | 12,288 | 33,554,432 | 16,777,216 | 1.0000000 | 1.5000000 |
+| Equal swap | Snapshot | 12,288 | 33,554,432 | 16,777,216 | 1.0000000 | 1.5000000 |
+| Equal swap | Reuse | 12,288 | 33,554,432 | 16,777,216 | 1.0000000 | 1.5000000 |
+| Fibonacci swap | Rotate | 17,715 | 48,308,869 | 24,153,636 | 1.9997200 | 2.9995469 |
+| Fibonacci swap | Snapshot | 17,713 | 24,157,817 | 2,584 | 1.0000000 | 1.0001070 |
+| Fibonacci swap | Reuse | 7,774 | 27,907,470 | 3,752,237 | 1.1552149 | 1.3105368 |
+| Coprime rotation | Rotate | 1,539 | 6,291,454 | 2,097,152 | 1.4999999 | 2.0000000 |
+| Coprime rotation | Snapshot | 1,541 | 4,194,303 | 2,097,152 | 1.0000000 | 1.5000001 |
+| Coprime rotation | Reuse | 1,552 | 4,456,448 | 2,101,248 | 1.0625003 | 1.5634769 |
 
-| Layout | Staged 0 B | Staged 4 KiB | Sequential reuse 4 KiB | Full snapshot |
-| --- | ---: | ---: | ---: | ---: |
-| Equal swap | 1.12 / 1 | 1.10 / 1 | 2.36 / 1 | 3.45 / 2 |
-| Skew swap | 0.328 / 1 | 0.327 / 1.000244141 | 0.280 / 1.000244498 | 1.09 / 2 |
-| Near-equal swap | 203.47 / 1 | 203.65 / 1.00012207 | 154.57 / 1.250122182 | 3.18 / 2 |
-| Fibonacci swap | 360.34 / 1 | 1.86 / 1.000106963 | 1.24 / 1.310536751 | 2.28 / 2 |
-| Three blocks | 249.24 / 1 | 251.52 / 1.000133135 | 16.04 / 1.181951648 | 2.96 / 2 |
-| Random 16 | 89.00 / 1 | 12.01 / 1.000420808 | 0.463 / 1.705219709 | 0.421 / 2 |
-| Random 64 | 498.83 / 1 | 23.49 / 1.000128883 | 1.74 / 1.236691715 | 2.96 / 2 |
-| Random 256 | 5,600.89 / 1 | 483.16 / 1.000029524 | 14.34 / 1.0571977 | 18.91 / 2 |
-| Random 1024 | 26,779.13 / 1 | 8,770.70 / 1.000007366 | 75.87 / 1.016125333 | 77.15 / 2 |
-| Gaps 64 | 2.26 / 1 | 2.19 / 1 | 2.53 / 1 | 4.22 / 2.013906529 |
-| Capture-254 | 323.50 / 1 | 312.39 / 1 | 317.75 / 1 | 1,286.99 / 5.037678856 |
-| Capture-261 | 313.04 / 1 | 319.64 / 1 | 318.72 / 1 | 1,273.39 / 5.033572814 |
-| Capture-109 | 317.74 / 1 | 318.83 / 1 | 317.74 / 1 | 1,239.68 / 4.988567273 |
-| Locality equal swap | 0.002 / 1 | 0.002 / 1 | 0.001 / 1.5 | 0.002 / 2 |
-| Locality coprime swap | 0.404 / 1 | 0.182 / 1.062484741 | 0.002 / 2.062454224 | 0.002 / 2 |
-| Locality random 16 | 0.422 / 1 | 0.011 / 1.040054321 | 0.007 / 1.448165894 | 0.002 / 2 |
-| Locality random 256 | 1.44 / 1 | 0.102 / 1.062225342 | 0.063 / 1.601837158 | 0.039 / 2 |
-| Locality random 1024 | 1.19 / 1 | 0.450 / 1.062454224 | 0.273 / 1.573959351 | 0.997 / 2 |
-| Locality random units | 2.00 / 1 | 1.90 / 1.0625 | 3.65 / 1.561676025 | 4,717.26 / 2 |
-| Appendix A long shift | 188.36 / 1 | 188.66 / 1.000000954 | 188.96 / 1.000000954 | 934.87 / 2.00000006 |
+### Same copy routine on both sides
 
-Reverse waves cover the built-in Reverse waves layout, Gaps 64, and the three capture layouts at both capacities. Capture-254 uses 74 waves and 3,132 `memmove` calls. These plans use zero bytes of caller-provided scratch.
+Standard permits memcpy for disjoint baseline copies and uses memmove for planned copies. Shared routes every method through the same [overlap-safe byte loop](shared_copy.cpp). The compiler may vectorize it. Each group below uses 42 measured rounds with balanced positions. The three Equal traces match exactly. Their quartile ranges overlap, so the ordering in a short run is unreliable.
+
+| Layout | Method | Standard | Q1–Q3 | Shared | Q1–Q3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | Snapshot | 6.775 | 6.323–7.132 | 2.639 | 2.385–3.317 |
+| Equal swap | Reuse | 7.014 | 6.300–8.386 | 2.446 | 2.205–2.914 |
+| Equal swap | Rotate | 5.977 | 5.576–7.310 | 2.381 | 2.085–3.338 |
+| Fibonacci swap | Snapshot | 6.872 | 5.821–7.746 | 9.170 | 7.481–10.619 |
+| Fibonacci swap | Reuse | 4.322 | 3.974–5.035 | 3.453 | 2.853–4.288 |
+| Fibonacci swap | Rotate | 3.406 | 3.073–4.012 | 3.111 | 2.737–3.557 |
+
+## OpenMP benchmarks
+
+One immutable Reuse plan per layout, standard copies and 4 KiB of separate scratch per worker. Only independent roots and outer iterations run concurrently. Each team size occupied each position three times over 12 measured rounds after warm-up. The clock covers replay, including interpreter setup and synchronization. The baseline is the serial path of this OpenMP build. The speedup is the ratio of medians within this run.
+
+| Layout | Workers | Total KiB | Execute | Q1–Q3 | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | 1 | 4 | 4.912 | 3.282–7.344 | 1.00× |
+| Equal swap | 2 | 8 | 3.608 | 2.996–4.053 | 1.36× |
+| Equal swap | 4 | 16 | 3.007 | 2.608–4.611 | 1.63× |
+| Equal swap | 8 | 32 | 5.076 | 3.520–11.971 | 0.97× |
+| Fibonacci swap | 1 | 4 | 6.752 | 5.339–9.924 | 1.00× |
+| Fibonacci swap | 2 | 8 | 3.307 | 2.726–4.420 | 2.04× |
+| Fibonacci swap | 4 | 16 | 5.411 | 3.995–6.004 | 1.25× |
+| Fibonacci swap | 8 | 32 | 12.641 | 6.271–40.917 | 0.53× |
+| Random 1024 | 1 | 4 | 205.010 | 177.336–235.685 | 1.00× |
+| Random 1024 | 2 | 8 | 146.220 | 113.689–156.642 | 1.40× |
+| Random 1024 | 4 | 16 | 116.936 | 99.846–152.432 | 1.75× |
+| Random 1024 | 8 | 32 | 129.660 | 113.633–182.785 | 1.58× |
+
+The lowest median occurred at four workers on Equal and Random 1024 and two on Fibonacci. Eight workers gave no further improvement. This virtual host exposed nine logical CPUs. The timing data alone cannot distinguish memory contention from scheduling or synchronization costs.
+
+## Detailed benchmark data
+
 
 <details>
-<summary>Exact Section 6 timings for the capture and Gaps 64 layouts</summary>
+<summary>Cycle, Snapshot and Reuse · five measured trials</summary>
 
-These measurements use complete reduction at 0 B and a single terminal snapshot at 4 KiB. To reproduce them, add `--paper-policy` to the paper-driver commands above.
-
-| Layout | Staged 0 B | Staged 4 KiB | Full snapshot |
-| --- | ---: | ---: | ---: |
-| Gaps 64 | 914.63 / 1 | 82.37 / 1.000111879 | 3.78 / 2.013906529 |
-| Capture-254 | 49,755.30 / 1 | 20,328.18 / 1.000001018 | 1,282.40 / 5.037678856 |
-| Capture-261 | 24,466.90 / 1 | 13,590.99 / 1.000001015 | 1,270.87 / 5.033572814 |
-| Capture-109 | 11,266.21 / 1 | 7,335.06 / 1.000001006 | 1,218.81 / 4.988567273 |
+| Layout | Method | Build | Execute | Q1–Q3 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Coprime rotation | Snapshot | 0.0166 | 0.229 | 0.193–0.256 | 0.246 |
+| Coprime rotation | Reuse | 0.0215 | 0.232 | 0.217–0.232 | 0.253 |
+| Coprime rotation | Cycle | 0.0133 | 69.028 | 68.911–69.119 | 69.041 |
+| Skew swap | Snapshot | 0.0152 | 1.012 | 0.975–1.079 | 1.025 |
+| Skew swap | Reuse | 0.0200 | 0.952 | 0.929–0.969 | 0.973 |
+| Skew swap | Cycle | 0.0143 | 0.942 | 0.926–3.890 | 0.956 |
+| Equal swap | Snapshot | 0.0143 | 6.820 | 6.396–7.825 | 6.834 |
+| Equal swap | Reuse | 0.0134 | 7.755 | 5.815–7.807 | 7.768 |
+| Equal swap | Cycle | 0.0128 | 110.205 | 101.844–119.005 | 110.218 |
+| Fibonacci swap | Snapshot | 0.0238 | 9.082 | 8.214–10.426 | 9.111 |
+| Fibonacci swap | Reuse | 0.0420 | 4.188 | 3.667–4.986 | 4.514 |
+| Fibonacci swap | Cycle | 0.0708 | 2,400.725 | 2,341.319–2,472.898 | 2,400.796 |
+| Random 16 | Snapshot | 0.0723 | 50.841 | 46.165–51.377 | 50.912 |
+| Random 16 | Reuse | 0.1000 | 1.866 | 1.641–2.607 | 1.966 |
+| Random 16 | Cycle | 0.0819 | 613.252 | 532.758–677.499 | 613.371 |
 
 </details>
 
-### Detailed benchmark data
-
-Peak scratch is the largest simultaneously used scratch region. Scratch and managed writes are cumulative per execution. Managed ranges count coalesced calls for reverse waves and logical ranges before coalescing for first-return plans. The full-snapshot reference uses a full-size temporary buffer in both trials.
 
 <details>
-<summary>Built-in layouts</summary>
+<summary>Standard copies and specialized baselines · five measured trials</summary>
 
-| Layout | Cap (B) | Plan (µs) | Records | Peak (B) | Scratch writes (B) | Managed writes (B) | Managed ranges |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Four-byte cycle (§2.1) | 0 | 4.99 | 6 | 0 | 0 | 4 | 4 |
-| Four-byte cycle (§2.1) | 4,096 | 0.60 | 4 | 4 | 4 | 4 | 2 |
-| Five/two exchange (§4.4) | 0 | 0.62 | 8 | 0 | 0 | 7 | 7 |
-| Five/two exchange (§4.4) | 4,096 | 0.29 | 4 | 7 | 7 | 7 | 2 |
-| Two open paths | 0 | 7.01 | 12 | 0 | 0 | 5 | 5 |
-| Two open paths | 4,096 | 0.63 | 8 | 7 | 7 | 5 | 2 |
-| Mixed open/closed | 0 | 1.14 | 10 | 0 | 0 | 16 | 16 |
-| Mixed open/closed | 4,096 | 0.71 | 10 | 20 | 20 | 16 | 4 |
-| Single shift | 0 | 0.61 | 6 | 0 | 0 | 67,108,864 | 67,108,864 |
-| Single shift | 4,096 | 2.74 | 6 | 4,096 | 4,096 | 67,108,864 | 67,104,770 |
-| Two shifts | 0 | 3.46 | 12 | 0 | 0 | 67,108,864 | 67,108,864 |
-| Two shifts | 4,096 | 3.00 | 12 | 4,096 | 4,096 | 67,108,864 | 67,104,770 |
-| Reverse waves | 0 | 24.30 | 14 | 0 | 0 | 50,331,648 | 14 |
-| Reverse waves | 4,096 | 18.55 | 14 | 0 | 0 | 50,331,648 | 14 |
-| Long open path | 0 | 3.84 | 10 | 0 | 0 | 25,165,824 | 25,165,824 |
-| Long open path | 4,096 | 3.04 | 10 | 0 | 0 | 25,165,824 | 25,165,824 |
-| Equal swap | 0 | 2.74 | 4 | 0 | 0 | 33,554,432 | 33,554,432 |
-| Equal swap | 4,096 | 3.02 | 4 | 0 | 0 | 33,554,432 | 33,554,432 |
-| Skew swap | 0 | 2.96 | 6 | 0 | 0 | 16,777,217 | 16,777,217 |
-| Skew swap | 4,096 | 2.74 | 6 | 4,096 | 4,096 | 16,777,217 | 16,773,123 |
-| Coprime rotation | 0 | 3.34 | 8 | 0 | 0 | 4,194,303 | 4,194,303 |
-| Coprime rotation | 4,096 | 1.50 | 8 | 4,096 | 4,096 | 4,194,303 | 4,186,115 |
-
-**Payload and full-snapshot reference**
-
-| Layout | Unit (B) | Moves | Moved (B) | Full snapshot copy (B) | Full snapshot (0 B trial, ms) | Full snapshot (4 KiB trial, ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Four-byte cycle (§2.1) | 1 | 2 | 4 | 8 | <0.001 | <0.001 |
-| Five/two exchange (§4.4) | 1 | 2 | 7 | 14 | <0.001 | <0.001 |
-| Two open paths | 1 | 2 | 5 | 16 | <0.001 | <0.001 |
-| Mixed open/closed | 1 | 4 | 16 | 44 | <0.001 | <0.001 |
-| Single shift | 1 | 1 | 67,108,864 | 134,217,729 | 18.55 | 18.72 |
-| Two shifts | 1 | 2 | 67,108,864 | 134,217,730 | 13.64 | 13.77 |
-| Reverse waves | 1 | 6 | 50,331,648 | 117,440,512 | 7.33 | 7.36 |
-| Long open path | 1 | 2 | 25,165,824 | 50,397,184 | 2.02 | 6.12 |
-| Equal swap | 1 | 2 | 33,554,432 | 67,108,864 | 3.08 | 3.07 |
-| Skew swap | 1 | 2 | 16,777,217 | 33,554,434 | 1.01 | 0.967 |
-| Coprime rotation | 1 | 2 | 4,194,303 | 8,388,606 | 0.168 | 0.149 |
+| Layout | Method | Build | Execute | Q1–Q3 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Left | Rotate | — | 0.160 | 0.118–0.253 | 0.160 |
+| Left | Snapshot | 0.0140 | 0.145 | 0.139–0.238 | 0.159 |
+| Left | Wave | — | 14.342 | 14.309–16.564 | 14.342 |
+| Coprime rotation | Snapshot | 0.0190 | 0.220 | 0.206–0.249 | 0.238 |
+| Coprime rotation | Reuse | 0.0237 | 0.284 | 0.281–0.338 | 0.361 |
+| Coprime rotation | Full | — | 0.638 | 0.610–1.429 | 0.638 |
+| Coprime rotation | Rotate | — | 0.405 | 0.336–1.228 | 0.405 |
+| Equal swap | Snapshot | 0.0142 | 6.399 | 5.893–6.420 | 6.412 |
+| Equal swap | Reuse | 0.0159 | 7.652 | 7.645–7.731 | 7.744 |
+| Equal swap | Full | — | 9.143 | 7.913–10.210 | 9.143 |
+| Equal swap | Rotate | — | 5.331 | 5.134–6.417 | 5.331 |
+| Fibonacci swap | Snapshot | 0.0246 | 7.738 | 7.485–8.592 | 7.761 |
+| Fibonacci swap | Reuse | 0.0299 | 5.939 | 5.272–6.026 | 5.970 |
+| Fibonacci swap | Full | — | 6.948 | 6.740–7.509 | 6.948 |
+| Fibonacci swap | Rotate | — | 4.358 | 3.873–4.598 | 4.358 |
+| Random 1024 | Reuse | 12.8382 | 183.133 | 161.908–184.827 | 190.714 |
+| Random 1024 | Full | — | 131.975 | 123.382–138.953 | 131.975 |
+| Random 1024 | Snapshot | 14.4772 | 34,426.925 | 34,294.076–35,257.392 | 34,443.484 |
 
 </details>
 
+
 <details>
-<summary>Paper-driver layouts</summary>
+<summary>Shared byte loop and specialized baselines · five measured trials</summary>
 
-| Layout | Cap (B) | Plan (µs) | Records | Peak (B) | Scratch writes (B) | Managed writes (B) | Managed ranges |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Equal swap | 0 | 6.38 | 4 | 0 | 0 | 33,554,432 | 33,554,432 |
-| Equal swap | 4,096 | 6.97 | 4 | 0 | 0 | 33,554,432 | 33,554,432 |
-| Skew swap | 0 | 3.31 | 6 | 0 | 0 | 16,777,217 | 16,777,217 |
-| Skew swap | 4,096 | 3.08 | 6 | 4,096 | 4,096 | 16,777,217 | 16,773,123 |
-| Near-equal swap | 0 | 2.38 | 8 | 0 | 0 | 33,554,433 | 33,554,433 |
-| Near-equal swap | 4,096 | 2.46 | 8 | 4,096 | 4,096 | 33,554,433 | 33,546,245 |
-| Fibonacci swap | 0 | 24.00 | 72 | 0 | 0 | 24,157,817 | 24,157,817 |
-| Fibonacci swap | 4,096 | 13.42 | 42 | 2,584 | 2,584 | 24,157,817 | 17,711 |
-| Three blocks | 0 | 5.24 | 30 | 0 | 0 | 30,758,254 | 30,758,254 |
-| Three blocks | 4,096 | 5.23 | 30 | 4,095 | 4,095 | 30,758,254 | 30,713,242 |
-| Random 16 | 0 | 89.64 | 714 | 0 | 0 | 9,208,482 | 9,208,482 |
-| Random 16 | 4,096 | 57.92 | 526 | 3,875 | 3,875 | 9,208,482 | 1,154,238 |
-| Random 64 | 0 | 165.14 | 3,160 | 0 | 0 | 31,741,994 | 31,741,994 |
-| Random 64 | 4,096 | 106.20 | 2,328 | 4,091 | 4,091 | 31,741,994 | 1,238,239 |
-| Random 256 | 0 | 630.57 | 13,074 | 0 | 0 | 136,365,657 | 136,365,657 |
-| Random 256 | 4,096 | 525.12 | 11,178 | 4,026 | 4,026 | 136,365,657 | 15,086,229 |
-| Random 1024 | 0 | 2,654.35 | 52,000 | 0 | 0 | 555,226,614 | 555,226,614 |
-| Random 1024 | 4,096 | 2,484.61 | 48,854 | 4,090 | 4,090 | 555,226,614 | 202,276,698 |
-| Gaps 64 | 0 | 1,487.33 | 9,033 | 0 | 0 | 36,601,945 | 9,033 |
-| Gaps 64 | 4,096 | 1,499.88 | 9,033 | 0 | 0 | 36,601,945 | 9,033 |
-| Capture-254 | 0 | 3,310.38 | 3,132 | 0 | 0 | 4,023,140,352 | 3,132 |
-| Capture-254 | 4,096 | 2,666.34 | 3,132 | 0 | 0 | 4,023,140,352 | 3,132 |
-| Capture-261 | 0 | 1,126.51 | 2,326 | 0 | 0 | 4,027,624,448 | 2,326 |
-| Capture-261 | 4,096 | 1,582.75 | 2,326 | 0 | 0 | 4,027,624,448 | 2,326 |
-| Capture-109 | 0 | 543.45 | 1,823 | 0 | 0 | 4,072,341,504 | 1,823 |
-| Capture-109 | 4,096 | 526.46 | 1,823 | 0 | 0 | 4,072,341,504 | 1,823 |
-| Locality equal swap | 0 | 3.43 | 4 | 0 | 0 | 65,536 | 65,536 |
-| Locality equal swap | 4,096 | 3.37 | 4 | 0 | 0 | 65,536 | 65,536 |
-| Locality coprime swap | 0 | 1.02 | 10 | 0 | 0 | 65,536 | 65,536 |
-| Locality coprime swap | 4,096 | 0.89 | 8 | 4,095 | 4,095 | 65,536 | 28,677 |
-| Locality random 16 | 0 | 23.36 | 442 | 0 | 0 | 65,536 | 65,536 |
-| Locality random 16 | 4,096 | 13.38 | 232 | 2,625 | 2,625 | 65,536 | 890 |
-| Locality random 256 | 0 | 253.10 | 4,924 | 0 | 0 | 65,536 | 65,536 |
-| Locality random 256 | 4,096 | 169.66 | 3,110 | 4,078 | 4,078 | 65,536 | 6,981 |
-| Locality random 1024 | 0 | 1,216.89 | 15,168 | 0 | 0 | 65,536 | 65,536 |
-| Locality random 1024 | 4,096 | 651.60 | 12,014 | 4,093 | 4,093 | 65,536 | 23,295 |
-| Locality random units | 0 | 30,933.23 | 131,072 | 0 | 0 | 65,536 | 65,536 |
-| Locality random units | 4,096 | 31,731.69 | 131,072 | 4,096 | 4,096 | 65,536 | 65,536 |
-| Appendix A long shift | 0 | 3.65 | 6 | 0 | 0 | 4,294,967,296 | 4,294,967,296 |
-| Appendix A long shift | 4,096 | 6.29 | 6 | 4,096 | 4,096 | 4,294,967,296 | 16,777,202 |
+| Layout | Method | Build | Execute | Q1–Q3 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Left | Rotate | — | 0.126 | 0.118–0.140 | 0.126 |
+| Left | Snapshot | 0.0150 | 0.223 | 0.136–0.234 | 0.237 |
+| Left | Wave | — | 10.520 | 9.826–10.683 | 10.520 |
+| Coprime rotation | Snapshot | 0.0196 | 0.146 | 0.143–0.172 | 0.191 |
+| Coprime rotation | Reuse | 0.0209 | 0.156 | 0.155–0.157 | 0.178 |
+| Coprime rotation | Full | — | 0.549 | 0.535–0.659 | 0.549 |
+| Coprime rotation | Rotate | — | 0.187 | 0.184–0.216 | 0.187 |
+| Equal swap | Snapshot | 0.0136 | 3.111 | 2.221–3.719 | 3.124 |
+| Equal swap | Reuse | 0.0129 | 2.015 | 1.909–2.864 | 2.027 |
+| Equal swap | Full | — | 8.318 | 7.798–9.791 | 8.318 |
+| Equal swap | Rotate | — | 3.202 | 2.139–4.034 | 3.202 |
+| Fibonacci swap | Snapshot | 0.0294 | 7.559 | 6.715–7.661 | 7.590 |
+| Fibonacci swap | Reuse | 0.0318 | 2.971 | 2.684–4.378 | 3.002 |
+| Fibonacci swap | Full | — | 5.559 | 4.378–5.791 | 5.559 |
+| Fibonacci swap | Rotate | — | 2.869 | 2.513–3.444 | 2.869 |
+| Random 1024 | Reuse | 10.6097 | 221.967 | 212.156–282.900 | 232.577 |
+| Random 1024 | Full | — | 146.639 | 129.777–171.126 | 146.639 |
+| Random 1024 | Snapshot | 14.7455 | 37,497.683 | 37,164.722–40,846.021 | 37,506.131 |
 
-**Payload and full-snapshot reference**
+</details>
 
-| Layout | Unit (B) | Moves | Moved (B) | Full snapshot copy (B) | Full snapshot (0 B trial, ms) | Full snapshot (4 KiB trial, ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Equal swap | 1 | 2 | 33,554,432 | 67,108,864 | 3.51 | 3.38 |
-| Skew swap | 1 | 2 | 16,777,217 | 33,554,434 | 1.12 | 1.05 |
-| Near-equal swap | 1 | 2 | 33,554,433 | 67,108,866 | 3.19 | 3.16 |
-| Fibonacci swap | 1 | 2 | 24,157,817 | 48,315,634 | 2.29 | 2.28 |
-| Three blocks | 1 | 3 | 30,758,254 | 61,516,508 | 2.94 | 2.97 |
-| Random 16 | 1 | 16 | 9,208,482 | 18,416,964 | 0.377 | 0.466 |
-| Random 64 | 1 | 64 | 31,741,994 | 63,483,988 | 2.97 | 2.94 |
-| Random 256 | 1 | 256 | 136,365,657 | 272,731,314 | 18.81 | 19.02 |
-| Random 1024 | 1 | 1,024 | 555,226,614 | 1,110,453,228 | 77.15 | 77.16 |
-| Gaps 64 | 1 | 64 | 36,601,945 | 73,712,896 | 3.88 | 4.56 |
-| Capture-254 | 4 | 254 | 4,023,140,352 | 20,267,289,088 | 1,299.41 | 1,274.57 |
-| Capture-261 | 8 | 261 | 4,027,624,448 | 20,273,340,928 | 1,266.57 | 1,280.21 |
-| Capture-109 | 16 | 109 | 4,072,341,504 | 20,315,149,552 | 1,235.56 | 1,243.79 |
-| Locality equal swap | 1 | 2 | 65,536 | 131,072 | 0.002 | 0.002 |
-| Locality coprime swap | 1 | 2 | 65,536 | 131,072 | 0.002 | 0.002 |
-| Locality random 16 | 1 | 16 | 65,536 | 131,072 | 0.002 | 0.002 |
-| Locality random 256 | 1 | 256 | 65,536 | 131,072 | 0.041 | 0.038 |
-| Locality random 1024 | 1 | 1,024 | 65,536 | 131,072 | 0.637 | 1.36 |
-| Locality random units | 1 | 65,536 | 65,536 | 131,072 | 4,713.82 | 4,720.70 |
-| Appendix A long shift | 1 | 1 | 4,294,967,296 | 8,589,934,848 | 936.27 | 933.47 |
+
+<details>
+<summary>Additional paper layouts with standard copies · five measured trials</summary>
+
+| Layout | Method | Build | Execute | Q1–Q3 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Near-equal swap | Reuse | 0.0232 | 5.395 | 4.614–5.637 | 5.418 |
+| Near-equal swap | Full | — | 9.598 | 9.157–11.215 | 9.598 |
+| Near-equal swap | Snapshot | 0.0193 | 5.401 | 4.611–6.220 | 5.661 |
+| Three blocks | Reuse | 0.0323 | 38.080 | 37.903–41.185 | 38.109 |
+| Three blocks | Full | — | 7.843 | 7.356–9.446 | 7.843 |
+| Three blocks | Snapshot | 0.0230 | 738.502 | 737.871–793.533 | 738.526 |
+| Random 64 | Reuse | 0.4438 | 7.605 | 6.512–9.597 | 8.157 |
+| Random 64 | Full | — | 9.641 | 9.328–10.308 | 9.641 |
+| Random 64 | Snapshot | 0.2594 | 110.093 | 103.444–116.116 | 110.332 |
+| Random 256 | Reuse | 1.8508 | 37.410 | 33.619–43.294 | 39.260 |
+| Random 256 | Full | — | 48.990 | 44.009–51.479 | 48.990 |
+| Random 256 | Snapshot | 1.4480 | 1,797.511 | 1,729.827–1,874.912 | 1,799.128 |
+
+</details>
+
+
+<details>
+<summary>Plan size and transfer counts for all 14 layouts</summary>
+
+These precomputed counts from the paper evaluation kit use first-return planning. Gaps and the three captures are partial inputs. Their counts require no payload replay and have no corresponding timings here. The optional reverse-wave policy is disabled. Capture units are shown in bytes.
+
+| Input | Policy | Unit B | Moved B | Records | Instructions | Entries | Transfers | WA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | Cycle | 1 | 33,554,432 | 4 | 7 | 1 | 6,291,456 | 1.0000000 |
+| Equal swap | Snapshot | 1 | 33,554,432 | 4 | 7 | 1 | 12,288 | 1.5000000 |
+| Equal swap | Reuse | 1 | 33,554,432 | 4 | 7 | 1 | 12,288 | 1.5000000 |
+| Skew swap | Cycle | 1 | 16,777,217 | 6 | 8 | 1 | 4 | 1.0000000 |
+| Skew swap | Snapshot | 1 | 16,777,217 | 6 | 8 | 5 | 6 | 1.0002441 |
+| Skew swap | Reuse | 1 | 16,777,217 | 24 | 26 | 8 | 15 | 1.0002445 |
+| Near-equal swap | Cycle | 1 | 33,554,433 | 8 | 11 | 1 | 33,554,434 | 1.0000000 |
+| Near-equal swap | Snapshot | 1 | 33,554,433 | 8 | 18 | 6 | 12,295 | 1.5000000 |
+| Near-equal swap | Reuse | 1 | 33,554,433 | 26 | 59 | 10 | 12,308 | 1.6251222 |
+| Fibonacci swap | Cycle | 1 | 24,157,817 | 72 | 92 | 1 | 24,157,818 | 1.0000000 |
+| Fibonacci swap | Snapshot | 1 | 24,157,817 | 42 | 72 | 6 | 17,713 | 1.0001070 |
+| Fibonacci swap | Reuse | 1 | 24,157,817 | 54 | 150 | 18 | 7,774 | 1.3105368 |
+| Three blocks | Cycle | 1 | 30,758,254 | 30 | 43 | 2 | 30,758,256 | 1.0000000 |
+| Three blocks | Snapshot | 1 | 30,758,254 | 30 | 45 | 9 | 30,713,245 | 1.0001331 |
+| Three blocks | Reuse | 1 | 30,758,254 | 56 | 101 | 16 | 2,800,339 | 1.1819516 |
+| Random 16 | Cycle | 1 | 9,208,482 | 714 | 773 | 3 | 8,947,245 | 1.0000000 |
+| Random 16 | Snapshot | 1 | 9,208,482 | 526 | 788 | 48 | 1,154,254 | 1.0004208 |
+| Random 16 | Reuse | 1 | 9,208,482 | 622 | 1,092 | 121 | 8,381 | 1.7052197 |
+| Random 64 | Cycle | 1 | 31,741,994 | 3,160 | 3,234 | 5 | 30,504,056 | 1.0000000 |
+| Random 64 | Snapshot | 1 | 31,741,994 | 2,328 | 2,959 | 192 | 1,238,303 | 1.0001289 |
+| Random 64 | Reuse | 1 | 31,741,994 | 2,712 | 4,301 | 457 | 13,275 | 1.2366917 |
+| Random 256 | Cycle | 1 | 136,365,657 | 13,074 | 13,325 | 9 | 136,365,666 | 1.0000000 |
+| Random 256 | Snapshot | 1 | 136,365,657 | 11,178 | 16,300 | 723 | 15,086,470 | 1.0000295 |
+| Random 256 | Reuse | 1 | 136,365,657 | 12,708 | 19,568 | 1,644 | 65,939 | 1.0571977 |
+| Random 1024 | Cycle | 1 | 555,226,614 | 52,000 | 52,242 | 7 | 554,869,536 | 1.0000000 |
+| Random 1024 | Snapshot | 1 | 555,226,614 | 48,854 | 74,337 | 2,499 | 202,277,531 | 1.0000074 |
+| Random 1024 | Reuse | 1 | 555,226,614 | 54,936 | 80,351 | 5,768 | 392,537 | 1.0161253 |
+| Gaps 64 | Cycle | 1 | 36,601,945 | 8,414 | 8,298 | 10 | 36,601,945 | 1.0000000 |
+| Gaps 64 | Snapshot | 1 | 36,601,945 | 6,916 | 10,058 | 531 | 4,184,656 | 1.0001119 |
+| Capture-254 | Cycle | 4 | 4,023,140,352 | 17,636 | 17,493 | 12 | 1,005,785,088 | 1.0000000 |
+| Capture-254 | Snapshot | 4 | 4,023,140,352 | 16,800 | 23,096 | 690 | 406,990,257 | 1.0000010 |
+| Capture-261 | Cycle | 8 | 4,027,624,448 | 18,474 | 18,274 | 12 | 502,369,963 | 1.0000000 |
+| Capture-261 | Snapshot | 8 | 4,027,624,448 | 18,038 | 20,415 | 565 | 273,309,428 | 1.0000010 |
+| Capture-109 | Cycle | 16 | 4,072,341,504 | 10,704 | 10,388 | 8 | 254,521,344 | 1.0000000 |
+| Capture-109 | Snapshot | 16 | 4,072,341,504 | 10,462 | 12,488 | 321 | 162,824,642 | 1.0000010 |
+| Coprime rotation | Cycle | 1 | 4,194,303 | 8 | 11 | 1 | 4,194,304 | 1.0000000 |
+| Coprime rotation | Snapshot | 1 | 4,194,303 | 8 | 23 | 6 | 1,541 | 1.5000001 |
+| Coprime rotation | Reuse | 1 | 4,194,303 | 24 | 51 | 9 | 1,552 | 1.5634769 |
 
 </details>
 
 ### Sequential reuse details
 
-The table reports the actual number of stages and peak scratch for the runs in the sequential-reuse column.
+Intermediate thresholds are 4 MiB, 256 KiB and 32 KiB. Peak is the largest live external slot. Cumulative scratch writes can exceed it many times. Extra managed bytes are writes above the initial moved volume.
 
-```sh
-./bench_relocate --first-return-builtin 4194304 262144 32768
-python3 bench_paper.py --first-return --scratch-bytes 4096 \
-    --threshold-kib 4096 --threshold-kib 256 --threshold-kib 32 --execute-all
-```
+| Layout | Stages | Peak B | Scratch writes B | Extra managed B | Transfers | WA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | 1 | 4,096 | 16,777,216 | 0 | 12,288 | 1.5000000 |
+| Skew swap | 4 | 4,096 | 4,099 | 3 | 15 | 1.0002445 |
+| Near-equal swap | 4 | 4,096 | 16,781,314 | 4,194,306 | 12,308 | 1.6251222 |
+| Fibonacci swap | 4 | 4,096 | 3,752,237 | 3,749,653 | 7,774 | 1.3105368 |
+| Three blocks | 4 | 4,096 | 2,800,305 | 2,796,210 | 2,800,339 | 1.1819516 |
+| Random 16 | 4 | 4,096 | 3,248,939 | 3,245,064 | 8,381 | 1.7052197 |
+| Random 64 | 4 | 4,096 | 3,758,579 | 3,754,488 | 13,275 | 1.2366917 |
+| Random 256 | 4 | 4,096 | 3,901,914 | 3,897,888 | 65,939 | 1.0571977 |
+| Random 1024 | 4 | 4,096 | 4,478,661 | 4,474,562 | 392,537 | 1.0161253 |
+| Coprime rotation | 4 | 4,096 | 2,101,248 | 262,145 | 1,552 | 1.5634769 |
 
 <details>
-<summary>Built-in layouts with sequential-reuse thresholds</summary>
+<summary>Random 1024 threshold sweep with one 4 KiB slot</summary>
 
-| Layout | Stages | Plan (µs) | Records | Peak (B) | Scratch writes (B) | Managed writes (B) | Managed ranges | Full snapshot (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Four-byte cycle (§2.1) | 4 | 8.68 | 16 | 4 | 4 | 4 | 2 | <0.001 |
-| Five/two exchange (§4.4) | 4 | 1.20 | 16 | 7 | 7 | 7 | 2 | <0.001 |
-| Two open paths | 1 | 1.34 | 8 | 7 | 7 | 5 | 2 | <0.001 |
-| Mixed open/closed | 1 | 1.33 | 10 | 20 | 20 | 16 | 4 | <0.001 |
-| Single shift | 1 | 0.85 | 6 | 4,096 | 4,096 | 67,108,864 | 67,104,770 | 18.61 |
-| Two shifts | 1 | 3.45 | 12 | 4,096 | 4,096 | 67,108,864 | 67,104,770 | 13.75 |
-| Reverse waves | 1 | 23.34 | 14 | 0 | 0 | 50,331,648 | 14 | 7.52 |
-| Long open path | 1 | 5.20 | 10 | 0 | 0 | 25,165,824 | 25,165,824 | 2.05 |
-| Equal swap | 1 | 3.22 | 4 | 0 | 0 | 33,554,432 | 33,554,432 | 2.97 |
-| Skew swap | 4 | 5.13 | 24 | 4,096 | 4,099 | 16,777,220 | 16,773,126 | 1.06 |
-| Coprime rotation | 4 | 4.22 | 24 | 4,096 | 266,241 | 4,456,448 | 3,928,196 | 0.167 |
+| Thresholds (KiB) | Stages | Records | Peak B | Transfers | Managed WA | WA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Snapshot | 1 | 48,854 | 4,090 | 202,277,531 | 1.0000000 | 1.0000074 |
+| 64 | 2 | 50,876 | 4,090 | 16,871,568 | 1.0001180 | 1.0002433 |
+| 256 | 2 | 50,898 | 4,096 | 4,457,293 | 1.0004721 | 1.0009516 |
+| 1024 | 2 | 50,900 | 4,096 | 1,514,574 | 1.0018879 | 1.0037831 |
+| 4096 | 2 | 50,902 | 4,096 | 1,852,507 | 1.0075512 | 1.0151097 |
+| 1024/64 | 3 | 52,922 | 4,096 | 1,188,321 | 1.0020034 | 1.0040141 |
+| 4096/256/32 | 4 | 54,936 | 4,096 | 392,537 | 1.0080590 | 1.0161253 |
+| 16384/1024/64 | 4 | 54,970 | 4,096 | 263,639 | 1.0320342 | 1.0640759 |
 
 </details>
 
-<details>
-<summary>Paper-driver layouts with sequential-reuse thresholds</summary>
-
-| Layout | Stages | Plan (µs) | Records | Peak (B) | Scratch writes (B) | Managed writes (B) | Managed ranges | Full snapshot (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Equal swap | 1 | 4.50 | 4 | 0 | 0 | 33,554,432 | 33,554,432 | 3.72 |
-| Skew swap | 4 | 17.94 | 24 | 4,096 | 4,099 | 16,777,220 | 16,773,126 | 1.09 |
-| Near-equal swap | 4 | 2.97 | 26 | 4,096 | 4,198,402 | 37,748,739 | 29,358,087 | 3.14 |
-| Fibonacci swap | 4 | 6.44 | 54 | 4,096 | 3,752,237 | 27,907,470 | 6,854 | 2.26 |
-| Three blocks | 4 | 14.57 | 56 | 4,096 | 2,800,305 | 33,554,464 | 2,799,647 | 2.69 |
-| Random 16 | 4 | 82.86 | 622 | 4,096 | 3,248,939 | 12,453,546 | 7,544 | 0.432 |
-| Random 64 | 4 | 155.90 | 2,712 | 4,096 | 3,758,579 | 35,496,482 | 12,165 | 3.13 |
-| Random 256 | 4 | 740.78 | 12,708 | 4,096 | 3,901,914 | 140,263,545 | 64,149 | 19.00 |
-| Random 1024 | 4 | 3,046.94 | 54,936 | 4,096 | 4,478,652 | 559,701,176 | 388,072 | 77.16 |
-| Gaps 64 | 1 | 621.78 | 9,033 | 0 | 0 | 36,601,945 | 9,033 | 3.75 |
-| Capture-254 | 1 | 921.06 | 3,132 | 0 | 0 | 4,023,140,352 | 3,132 | 1,281.45 |
-| Capture-261 | 1 | 941.26 | 2,326 | 0 | 0 | 4,027,624,448 | 2,326 | 1,267.22 |
-| Capture-109 | 1 | 555.15 | 1,823 | 0 | 0 | 4,072,341,504 | 1,823 | 1,233.69 |
-| Locality equal swap | 3 | 4.91 | 12 | 4,096 | 32,768 | 65,536 | 16 | 0.002 |
-| Locality coprime swap | 4 | 1.73 | 22 | 4,096 | 36,862 | 98,303 | 14,357 | 0.002 |
-| Locality random 16 | 4 | 25.97 | 328 | 2,773 | 15,998 | 78,909 | 517 | 0.002 |
-| Locality random 256 | 4 | 283.31 | 4,634 | 4,078 | 21,760 | 83,218 | 4,132 | 0.040 |
-| Locality random 1024 | 4 | 1,154.62 | 18,124 | 4,093 | 20,854 | 82,297 | 14,044 | 1.43 |
-| Locality random units | 4 | 85,746.34 | 458,748 | 4,096 | 20,454 | 81,892 | 81,892 | 4,736.53 |
-| Appendix A long shift | 1 | 5.74 | 6 | 4,096 | 4,096 | 4,294,967,296 | 16,777,202 | 928.43 |
-
-</details>
