@@ -1,4 +1,4 @@
-"""Run the C planner on the layouts in arXiv:2612.41375."""
+"""Build or time relocation plans for the layouts in arXiv:2612.41375."""
 
 import argparse
 import csv
@@ -74,8 +74,11 @@ def locality_cases():
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--archive", type=Path, help="use a local copy of the arXiv reproduction ZIP")
-    cli.add_argument("--execute", action="append", metavar="LAYOUT",
-                     help="also time execution for each named layout")
+    execution = cli.add_mutually_exclusive_group()
+    execution.add_argument("--execute", action="append", metavar="LAYOUT",
+                           help="time execution for each named layout")
+    execution.add_argument("--execute-all", action="store_true",
+                           help="time execution for every paper layout")
     args = cli.parse_args()
 
     if args.archive:
@@ -97,7 +100,7 @@ def main():
         moves = cases[name]
         lines.extend([name, str(len(moves))])
         lines.extend(f"{src} {dst} {length}" for src, dst, length in moves)
-    mode = "--stdin" if args.execute else "--plan-only"
+    mode = "--stdin" if args.execute_all or args.execute else "--plan-only"
     subprocess.run([ROOT / "bench_relocate", mode], input="\n".join(lines) + "\n",
                    text=True, check=True)
 

@@ -38,7 +38,7 @@ static void print_header(int plan_only)
     printf("%-24s %12s %12s %8s %12s %8s %11s", "Layout", "Buffer bytes", "Moved bytes",
            "Moves", "Plan records", "Waves", "Plan (us)");
     if (!plan_only)
-        printf(" %13s %18s", "Execute (ms)", "Full snapshot (ms)");
+        printf(" %13s %18s %19s", "Execute (ms)", "Full snapshot (ms)", "Snapshot copy bytes");
     putchar('\n');
 }
 
@@ -92,7 +92,12 @@ static void measure(const char *name, const ir_move *moves, size_t count, int pl
     double snapshot_ms = (seconds() - start) * 1e3 / RUNS;
     free(buffer);
 
-    printf(" %13.6f %18.6f\n", proposed_ms, snapshot_ms);
+    printf(" %13.6f %18.6f", proposed_ms, snapshot_ms);
+    uintmax_t staged = moved ? size : 0;
+    if (UINTMAX_MAX - staged < moved)
+        printf(" %19s\n", "overflow");
+    else
+        printf(" %19" PRIuMAX "\n", staged + moved);
 }
 
 static void builtin_cases(void)
@@ -124,7 +129,7 @@ static void builtin_cases(void)
     measure("Single shift", shift, COUNT(shift), 0);
     measure("Two shifts", shifts, COUNT(shifts), 0);
     measure("Reverse waves", waves, COUNT(waves), 0);
-    measure("Long reverse waves", long_waves, COUNT(long_waves), 0);
+    measure("Long open path", long_waves, COUNT(long_waves), 0);
     measure("Equal swap", swap, COUNT(swap), 0);
     measure("Skew swap", skew, COUNT(skew), 0);
     measure("Coprime rotation", rotation, COUNT(rotation), 0);

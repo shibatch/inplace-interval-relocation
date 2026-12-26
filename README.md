@@ -83,39 +83,47 @@ The functions that return `ir_status` report `IR_OK` on success, `IR_INVALID` fo
 
 A single nonidentity move uses one `memmove`. An adjacent block rotation has a fast path when the smaller block or the difference in block lengths fits in a machine word. The executor combines overlap-safe moves with up to two local scalar values.
 
-The reverse-wave planner from Appendix A starts with destination ranges outside the source ranges and traces each wave back through the original moves. It merges adjacent copies within a wave and executes the waves in order with `memmove`. The wave count follows the length of the open paths. When the terminal ranges total at most one word, the compressed DAG from Section 4 handles the open paths because each wave could copy at most that many bytes.
+For other layouts, planning starts with the compressed DAG from Section 4. The planner computes the longest open path from real-edge runs in the DAG as described in Appendix A.2. It expands reverse waves only when the predicted planning cost fits the budget below and a wave can move more than a machine word. Within each wave, adjacent copies with contiguous sources and destinations are merged. The executor runs the resulting copies in wave order with `memmove`.
 
 The DAG executor walks dependencies in reverse order, skips virtual edges, and holds one word in a local scalar to close a cycle. Each nonidentity destination receives one logical write, and the executor needs no payload staging buffer.
 
 This sample provides a serial CPU executor. The paper’s scratch-budget selection and parallel scheduling are described in Section 6.
 
+## Planning complexity
+
+The default planner matches the word-RAM bounds in Sections 5.3 and 5.4 of the paper. For `R` input moves of maximum length `L`, the compression step creates `P = O(R² log(1 + L))` DAG nodes and cycle-group descriptors. Sorting the ranges with heapsort and completing the interval mapping take `O(R log(1 + R))` time. Batched contractions and the summaries used to find the longest open path take `O(P)` time and space.
+
+The same bounds hold when the planner expands reverse waves. With `r` nonidentity moves, let `B = r × ceil(log₂(1 + r))` and let `Cₒ` be the longest open path reported by the compressed plan. The planner expands waves only if `Cₒ × B ≤ 32 × (B + P)`. Appendix A bounds each wave by `O(B)` time and `O(r)` copy descriptors. The budget therefore bounds total expansion time by `O(B + P)` and total descriptors by `O(r + P)`. Including both construction and optional expansion, planning takes `O(R log(1 + R) + P)` time and `O(R + P)` space. Set `CPPFLAGS=-DIR_REVERSE_WAVES=0` for a build with wave expansion disabled.
+
+These bounds apply to `ir_plan_build`. The regression tests exercise it on two disjoint 9-byte shifts at increasing lengths without allocating payloads. The cases moving 18 KiB, 1.125 MiB, and 18 MiB each use 12 records.
+
 ## Benchmarks
 
-**Full snapshot** is the [reference implementation](relocate_reference.c). It allocates a temporary buffer the size of the entire input buffer, including gaps and untouched bytes, and copies the input into it. It then reads each source range from the snapshot and copies it to its destination in the original buffer. The reported time includes range validation, allocation, copying into and out of the snapshot, and freeing the temporary buffer.
+**Full snapshot** is the [reference implementation](relocate_reference.c). It allocates a temporary buffer the size of the entire input buffer, including gaps and untouched bytes. It makes two sets of copies in order. First it copies the entire input into the snapshot, then it copies each required source range from the snapshot to its destination in the original buffer. **Full snapshot (ms)** measures preparation and execution together in one call. It includes range validation, temporary allocation, both sets of copies, and freeing the temporary buffer.
 
 ```sh
 make bench
 ```
 
-The output reports buffer size, moved bytes, input move count, plan length in records, reverse-wave count, and timings. It reports plan construction separately from execution. Execution reuses the same plan across eight runs. A rotation can occupy one plan record and still perform many copies when executed.
+**Snapshot copy bytes** counts the logical bytes copied in one reference call. When work is required, it is the full buffer size for the snapshot plus the sum of the nonidentity move lengths for the destination copies. For example, `Capture-254` copies 16,244,148,736 bytes into the snapshot and 4,023,140,352 bytes to the destinations, for 20,267,289,088 bytes in total. An empty or identity-only relocation copies zero bytes.
 
-Example results on Linux with GCC 15.2 at `-O2`.
+The output reports buffer size, moved bytes, input move count, plan length in records, reverse-wave count, and timings. **Plan (µs)** times one call to `ir_plan_build`. **Execute (ms)** times `ir_plan_execute` using the resulting plan. Execute and Full snapshot are mean process CPU times over eight calls per implementation, with payload initialization outside the timed region. A rotation can occupy one plan record and still perform many copies when executed.
 
-| Layout | Bytes moved | Plan records | Waves | Execute (ms) | Full snapshot (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Four-byte cycle (Section 2.1) | 4 | 1 | 0 | <0.001 | <0.001 |
-| Five/two exchange (Section 4.4) | 7 | 1 | 0 | <0.001 | <0.001 |
-| Two open paths (Figure 7) | 5 | 12 | 0 | <0.001 | <0.001 |
-| Mixed open/closed (Appendix A) | 16 | 10 | 0 | <0.001 | <0.001 |
-| Single shift | 67,108,864 | 1 | 0 | 2.33 | 45.52 |
-| Two shifts | 67,108,864 | 12 | 0 | 2.39 | 40.88 |
-| Reverse waves | 50,331,648 | 14 | 7 | 2.60 | 36.06 |
-| Long reverse waves | 25,165,824 | 384 | 384 | 0.63 | 4.53 |
-| Equal swap | 33,554,432 | 4 | 0 | 1.06 | 17.46 |
-| Skew swap | 16,777,217 | 1 | 0 | 0.28 | 1.39 |
-| Coprime rotation | 4,194,303 | 1 | 0 | 0.14 | 0.16 |
-| Gaps 64 | 36,601,945 | 9,033 | 496 | 2.20 | 19.87 |
-| Near-equal swap | 33,554,433 | 1 | 0 | 1.09 | 17.54 |
+Measured on December 26, 2026, on Linux with an AMD Ryzen 9 7950X and GCC 15.2 at `-O2`.
+
+| Layout | Bytes moved | Plan records | Waves | Plan (µs) | Execute (ms) | Full snapshot (ms) | Snapshot copy bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Four-byte cycle (Section 2.1) | 4 | 1 | 0 | 2 | <0.001 | <0.001 | 8 |
+| Five/two exchange (Section 4.4) | 7 | 1 | 0 | 1 | <0.001 | <0.001 | 14 |
+| Two open paths (Figure 7) | 5 | 12 | 0 | 1 | <0.001 | <0.001 | 16 |
+| Mixed open/closed (Appendix A) | 16 | 10 | 0 | 3 | <0.001 | <0.001 | 44 |
+| Single shift | 67,108,864 | 1 | 0 | <1 | 2.23 | 45.61 | 134,217,729 |
+| Two shifts | 67,108,864 | 12 | 0 | 4 | 2.46 | 41.86 | 134,217,730 |
+| Reverse waves | 50,331,648 | 14 | 7 | 20 | 2.58 | 34.88 | 117,440,512 |
+| Long open path | 25,165,824 | 10 | 0 | 4 | 0.669 | 4.52 | 50,397,184 |
+| Equal swap | 33,554,432 | 4 | 0 | 3 | 1.06 | 17.72 | 67,108,864 |
+| Skew swap | 16,777,217 | 1 | 0 | 2 | 0.276 | 1.37 | 33,554,434 |
+| Coprime rotation | 4,194,303 | 1 | 0 | 1 | 0.140 | 0.155 | 8,388,606 |
 
 ### Paper layouts
 
@@ -123,33 +131,36 @@ Example results on Linux with GCC 15.2 at `-O2`.
 
 ```sh
 make bench-paper
+python3 bench_paper.py --execute-all
 python3 bench_paper.py --execute 'Gaps 64' --execute 'Near-equal swap'
-python3 bench_paper.py --archive /path/to/interval_relocation_reproduction.zip
+python3 bench_paper.py --archive /path/to/interval_relocation_reproduction.zip --execute-all
 ```
 
-The default paper run builds plans without allocating a payload buffer. Use `--execute` to time a named layout with both implementations. A captured layout uses a buffer large enough to span its mapped pools, and the snapshot needs another buffer of the same size.
+The default paper run builds plans without allocating a payload buffer. `--execute-all` times both implementations for every layout, and `--execute` times the named layouts. The captured layouts each use about 15.1 GiB for the mapped input buffer, plus another 15.1 GiB during full-snapshot execution. The benchmark processes one layout at a time.
 
-These counts describe the C executor’s stored plan. Direct operations and reverse-wave schedules account for differences from the compressed DAG counts in the paper.
+The timings below come from a separate run on the same system. The record counts describe the plans stored by the C executor. Direct operations and reverse-wave schedules account for differences from the compressed DAG counts in the paper.
 
-| Paper layout | Input moves | Bytes moved | Plan records | Waves |
-| --- | ---: | ---: | ---: | ---: |
-| Equal swap | 2 | 33,554,432 | 4 | 0 |
-| Skew swap | 2 | 16,777,217 | 1 | 0 |
-| Near-equal swap | 2 | 33,554,433 | 1 | 0 |
-| Fibonacci swap | 2 | 24,157,817 | 72 | 0 |
-| Three blocks | 3 | 30,758,254 | 30 | 0 |
-| Random 16 | 16 | 9,208,482 | 714 | 0 |
-| Random 64 | 64 | 31,741,994 | 3,160 | 0 |
-| Random 256 | 256 | 136,365,657 | 13,074 | 0 |
-| Random 1024 | 1,024 | 555,226,614 | 52,000 | 0 |
-| Gaps 64 | 64 | 36,601,945 | 9,033 | 496 |
-| Capture-254 | 254 | 4,023,140,352 | 3,132 | 74 |
-| Capture-261 | 261 | 4,027,624,448 | 2,326 | 59 |
-| Capture-109 | 109 | 4,072,341,504 | 1,823 | 142 |
-| Locality equal swap | 2 | 65,536 | 4 | 0 |
-| Locality coprime swap | 2 | 65,536 | 1 | 0 |
-| Locality random 16 | 16 | 65,536 | 442 | 0 |
-| Locality random 256 | 256 | 65,536 | 4,924 | 0 |
-| Locality random 1024 | 1,024 | 65,536 | 15,168 | 0 |
-| Locality random units | 65,536 | 65,536 | 131,072 | 0 |
-| Appendix A long shift | 1 | 4,294,967,296 | 1 | 0 |
+| Paper layout | Input moves | Bytes moved | Plan records | Waves | Plan (µs) | Execute (ms) | Full snapshot (ms) | Snapshot copy bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal swap | 2 | 33,554,432 | 4 | 0 | 2 | 1.59 | 17.95 | 67,108,864 |
+| Skew swap | 2 | 16,777,217 | 1 | 0 | 2 | 0.222 | 2.49 | 33,554,434 |
+| Near-equal swap | 2 | 33,554,433 | 1 | 0 | 1 | 1.10 | 17.63 | 67,108,866 |
+| Fibonacci swap | 2 | 24,157,817 | 72 | 0 | 5 | 325.73 | 3.67 | 48,315,634 |
+| Three blocks | 3 | 30,758,254 | 30 | 0 | 5 | 248.38 | 4.72 | 61,516,508 |
+| Random 16 | 16 | 9,208,482 | 714 | 0 | 21 | 90.37 | 0.397 | 18,416,964 |
+| Random 64 | 64 | 31,741,994 | 3,160 | 0 | 72 | 494.61 | 4.77 | 63,483,988 |
+| Random 256 | 256 | 136,365,657 | 13,074 | 0 | 306 | 5,198.35 | 76.33 | 272,731,314 |
+| Random 1024 | 1,024 | 555,226,614 | 52,000 | 0 | 1,251 | 24,902.63 | 322.01 | 1,110,453,228 |
+| Gaps 64 | 64 | 36,601,945 | 9,033 | 496 | 486 | 2.02 | 19.41 | 73,712,896 |
+| Capture-254 | 254 | 4,023,140,352 | 3,132 | 74 | 573 | 319.66 | 8,003.99 | 20,267,289,088 |
+| Capture-261 | 261 | 4,027,624,448 | 2,326 | 59 | 553 | 318.35 | 7,984.67 | 20,273,340,928 |
+| Capture-109 | 109 | 4,072,341,504 | 1,823 | 142 | 318 | 318.77 | 7,953.98 | 20,315,149,552 |
+| Locality equal swap | 2 | 65,536 | 4 | 0 | 4 | 0.002 | 0.003 | 131,072 |
+| Locality coprime swap | 2 | 65,536 | 1 | 0 | 1 | 0.002 | 0.002 | 131,072 |
+| Locality random 16 | 16 | 65,536 | 442 | 0 | 13 | 0.414 | 0.002 | 131,072 |
+| Locality random 256 | 256 | 65,536 | 4,924 | 0 | 130 | 1.04 | 0.028 | 131,072 |
+| Locality random 1024 | 1,024 | 65,536 | 15,168 | 0 | 438 | 1.04 | 0.446 | 131,072 |
+| Locality random units | 65,536 | 65,536 | 131,072 | 0 | 18,005 | 1.30 | 4,374.70 | 131,072 |
+| Appendix A long shift | 1 | 4,294,967,296 | 1 | 0 | 1 | 190.45 | 2,868.70 | 8,589,934,848 |
+
+The serial in-place executor takes longer on layouts like Fibonacci swap and Random 1024, where narrow closed cycles lead to fine-grained copies. For Locality random units, pairwise validation of the 65,536 input moves dominates the full-snapshot time.

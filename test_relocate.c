@@ -12,6 +12,9 @@
     } \
 } while (0)
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+#ifndef IR_REVERSE_WAVES
+#define IR_REVERSE_WAVES 1
+#endif
 
 static uint32_t random_state = 0x716ac290u;
 
@@ -23,7 +26,7 @@ static uint32_t next_random(void)
     return random_state;
 }
 
-static void verify(size_t size, const ir_move *moves, size_t count)
+static ir_plan_stats verify(size_t size, const ir_move *moves, size_t count)
 {
     unsigned char *expected = malloc(size);
     unsigned char *actual = malloc(size);
@@ -31,6 +34,7 @@ static void verify(size_t size, const ir_move *moves, size_t count)
 
     ir_plan *plan = NULL;
     CHECK(ir_plan_build(&plan, size, moves, count) == IR_OK);
+    ir_plan_stats stats = ir_plan_get_stats(plan);
     for (int run = 0; run < 2; ++run) {
         for (size_t i = 0; i < size; ++i)
             expected[i] = (unsigned char)next_random();
@@ -42,6 +46,7 @@ static void verify(size_t size, const ir_move *moves, size_t count)
     ir_plan_destroy(plan);
     free(actual);
     free(expected);
+    return stats;
 }
 
 static void shuffle(size_t *order, size_t count)
@@ -134,6 +139,20 @@ static void plan_without_payload(void)
     ir_plan_destroy(plan);
 }
 
+static void long_nine_byte_shifts(void)
+{
+    const size_t lengths[] = { 9 * 1024, 9 * 65536, 9 * 1048576, (SIZE_MAX / 4) / 9 * 9 };
+    for (size_t i = 0; i < COUNT(lengths); ++i) {
+        size_t length = lengths[i];
+        const ir_move moves[] = { { 0, 9, length }, { 2 * length, 2 * length + 9, length } };
+        ir_plan *plan = NULL;
+        CHECK(ir_plan_build(&plan, 3 * length + 9, moves, COUNT(moves)) == IR_OK);
+        ir_plan_stats stats = ir_plan_get_stats(plan);
+        CHECK(stats.waves == 0 && stats.records == 12);
+        ir_plan_destroy(plan);
+    }
+}
+
 static void adjacent_rotations(void)
 {
     size_t limit = 4 * sizeof(size_t) + 1;
@@ -159,7 +178,7 @@ int main(void)
     /* The short completed cycle has two virtual edges. The long shift forces
      * the whole layout through the compressed executor. */
     const ir_move virtual_cuts[] = { { 0, 3, 1 }, { 1, 2, 1 }, { 10, 11, 512 } };
-    /* Together these moves shift by 64 bytes over 360 reverse waves. */
+    /* These two moves would require 360 reverse waves. */
     const ir_move long_waves[] = { { 0, 64, 11520 }, { 11520, 11584, 11520 } };
 
     verify(65537, right_shift, COUNT(right_shift));
@@ -168,12 +187,15 @@ int main(void)
     verify(24002, wide_swap, COUNT(wide_swap));
     verify(42009, wide_cycle, COUNT(wide_cycle));
     verify(32767, coprime, COUNT(coprime));
-    verify(78, mixed, COUNT(mixed));
+    ir_plan_stats mixed_stats = verify(78, mixed, COUNT(mixed));
+    CHECK(mixed_stats.waves == (IR_REVERSE_WAVES ? 3 : 0));
     verify(523, virtual_cuts, COUNT(virtual_cuts));
-    verify(23104, long_waves, COUNT(long_waves));
+    ir_plan_stats long_stats = verify(23104, long_waves, COUNT(long_waves));
+    CHECK(long_stats.waves == 0 && long_stats.records == 10);
     adjacent_rotations();
     random_layouts();
     validation();
     plan_without_payload();
+    long_nine_byte_shifts();
     puts("All relocation tests passed.");
 }
