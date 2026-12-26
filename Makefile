@@ -1,15 +1,16 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Wpedantic
 PYTHON ?= python3
+THREAD_FLAGS ?= -pthread
 
 .PHONY: all test bench bench-paper clean
 all: test_relocate
 
 test_relocate: relocate.c relocate_reference.c test_relocate.c relocate.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) $(filter %.c,$^) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(THREAD_FLAGS) $(LDFLAGS) $(filter %.c,$^) $(LDLIBS) -o $@
 
 bench_relocate: relocate.c relocate_reference.c bench_relocate.c relocate.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) $(filter %.c,$^) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(THREAD_FLAGS) $(LDFLAGS) $(filter %.c,$^) $(LDLIBS) -o $@
 
 test: test_relocate
 	./test_relocate

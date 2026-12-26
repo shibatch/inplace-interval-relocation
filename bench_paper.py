@@ -79,7 +79,15 @@ def main():
                            help="time execution for each named layout")
     execution.add_argument("--execute-all", action="store_true",
                            help="time execution for every paper layout")
+    cli.add_argument("--workers", type=int, help="run the parallel executor with this worker count")
+    cli.add_argument("--scratch-bytes", type=int, default=4096,
+                     help="compare zero scratch with this capacity in parallel mode (default: 4096)")
     args = cli.parse_args()
+    if args.workers is not None:
+        if args.workers < 1 or args.scratch_bytes < 0:
+            cli.error("worker count must be positive and scratch capacity must be nonnegative")
+        if not (args.execute or args.execute_all):
+            cli.error("--workers requires --execute or --execute-all")
 
     if args.archive:
         source = args.archive
@@ -100,8 +108,11 @@ def main():
         moves = cases[name]
         lines.extend([name, str(len(moves))])
         lines.extend(f"{src} {dst} {length}" for src, dst, length in moves)
-    mode = "--stdin" if args.execute_all or args.execute else "--plan-only"
-    subprocess.run([ROOT / "bench_relocate", mode], input="\n".join(lines) + "\n",
+    if args.workers is not None:
+        mode = ["--parallel", str(args.workers), str(args.scratch_bytes)]
+    else:
+        mode = ["--stdin" if args.execute_all or args.execute else "--plan-only"]
+    subprocess.run([ROOT / "bench_relocate", *mode], input="\n".join(lines) + "\n",
                    text=True, check=True)
 
 

@@ -16,6 +16,13 @@ typedef struct {
     size_t waves;
 } ir_plan_stats;
 
+typedef struct {
+    size_t moved_bytes;
+    size_t longest_component;
+    size_t max_segment_length;
+    size_t scratch_bytes;
+} ir_parallel_stats;
+
 typedef enum {
     IR_OK = 0,
     IR_INVALID,
@@ -31,6 +38,22 @@ ir_status ir_plan_build(ir_plan **out, size_t buffer_size,
 /* Apply the plan to its initial layout. A buffer at least as large as the
  * original buffer size may be used. On error no payload is changed. */
 ir_status ir_plan_execute(const ir_plan *plan, void *buffer, size_t buffer_size);
+
+/* Build the compressed layout for parallel execution. The initial plan uses
+ * no external scratch. The same range constraints as ir_plan_build apply. */
+ir_status ir_plan_build_parallel(ir_plan **out, size_t buffer_size,
+                                 const ir_move *moves, size_t count);
+
+/* Select the shortest feasible segment length using both byte limits. Pass
+ * SIZE_MAX for an unrestricted extra-write budget. Reconfigure an idle plan. */
+ir_status ir_plan_configure_parallel(ir_plan *plan, size_t scratch_budget,
+                                     size_t extra_write_budget);
+ir_parallel_stats ir_plan_get_parallel_stats(const ir_plan *plan);
+
+/* The buffer and scratch must be disjoint. NULL scratch is valid when the
+ * selected plan needs zero bytes. workers includes the caller and is positive. */
+ir_status ir_plan_execute_parallel(const ir_plan *plan, void *buffer, size_t buffer_size,
+                                   void *scratch, size_t scratch_size, size_t workers);
 
 /* Counts stored copy descriptors, DAG nodes, cycle groups, and direct
  * operations. waves counts nonempty reverse waves. NULL returns zeros. */

@@ -62,6 +62,93 @@ static void shuffle(size_t *order, size_t count)
     }
 }
 
+/* Independent byte-graph oracle for small layouts. */
+static ir_parallel_stats explicit_segments(size_t size, const ir_move *moves, size_t count,
+                                           size_t budget)
+{
+    const size_t missing = SIZE_MAX;
+    size_t successor[256], lengths[256];
+    unsigned char predecessor[256] = { 0 }, seen[256] = { 0 }, closed[256];
+    CHECK(size <= COUNT(successor));
+    ir_parallel_stats stats = { 0 };
+    for (size_t i = 0; i < size; ++i)
+        successor[i] = missing;
+    for (size_t i = 0; i < count; ++i) {
+        ir_move move = moves[i];
+        if (move.src == move.dst)
+            continue;
+        stats.moved_bytes += move.length;
+        for (size_t j = 0; j < move.length; ++j) {
+            successor[move.src + j] = move.dst + j;
+            predecessor[move.dst + j] = 1;
+        }
+    }
+    size_t components = 0;
+    for (int cycles = 0; cycles <= 1; ++cycles) {
+        for (size_t i = 0; i < size; ++i) {
+            if (seen[i] || successor[i] == missing || (!cycles && predecessor[i]))
+                continue;
+            size_t n = 0;
+            for (size_t j = i; successor[j] != missing && !seen[j]; j = successor[j]) {
+                seen[j] = 1;
+                ++n;
+            }
+            lengths[components] = n;
+            closed[components++] = (unsigned char)cycles;
+            if (stats.longest_component < n)
+                stats.longest_component = n;
+        }
+    }
+    for (size_t limit = 1; limit <= stats.longest_component; ++limit) {
+        size_t paid = 0;
+        for (size_t i = 0; i < components; ++i) {
+            size_t internal = (lengths[i] - 1) / limit;
+            paid += internal + (closed[i] && internal);
+        }
+        if (paid <= budget) {
+            stats.max_segment_length = limit;
+            stats.scratch_bytes = paid;
+            break;
+        }
+    }
+    return stats;
+}
+
+static void verify_parallel(size_t size, const ir_move *moves, size_t count, size_t workers)
+{
+    unsigned char input[256], expected[256], actual[256], scratch[256];
+    const size_t budgets[] = { 0, 1, 4, 9, SIZE_MAX };
+    CHECK(size <= sizeof(input));
+    for (size_t i = 0; i < size; ++i)
+        input[i] = (unsigned char)next_random();
+    memcpy(expected, input, size);
+    CHECK(ir_reference_execute(expected, size, moves, count) == IR_OK);
+    ir_plan *plan = NULL;
+    CHECK(ir_plan_build_parallel(&plan, size, moves, count) == IR_OK);
+    for (size_t i = 0; i < COUNT(budgets); ++i) {
+        size_t budget = budgets[i];
+        size_t capacity = i % 2 ? SIZE_MAX : budget;
+        size_t writes = i % 2 ? budget : SIZE_MAX;
+        CHECK(ir_plan_configure_parallel(plan, capacity, writes) == IR_OK);
+        ir_parallel_stats expected_stats = explicit_segments(size, moves, count, budget);
+        ir_parallel_stats stats = ir_plan_get_parallel_stats(plan);
+        CHECK(stats.moved_bytes == expected_stats.moved_bytes);
+        CHECK(stats.longest_component == expected_stats.longest_component);
+        CHECK(stats.max_segment_length == expected_stats.max_segment_length);
+        CHECK(stats.scratch_bytes == expected_stats.scratch_bytes);
+        memcpy(actual, input, size);
+        if (stats.scratch_bytes) {
+            CHECK(ir_plan_execute_parallel(plan, actual, size, scratch,
+                                           stats.scratch_bytes - 1, workers) == IR_INVALID);
+            CHECK(memcmp(input, actual, size) == 0);
+        }
+        CHECK(ir_plan_execute_parallel(plan, actual, size, stats.scratch_bytes ? scratch : NULL,
+                                       stats.scratch_bytes, workers) == IR_OK);
+        CHECK(memcmp(expected, actual, size) == 0);
+    }
+    ir_plan_destroy(plan);
+}
+
 static void random_layouts(void)
 {
     for (size_t trial = 0; trial < 20000; ++trial) {
@@ -87,7 +174,10 @@ static void random_layouts(void)
             move->dst = dst_end + next_random() % (gap + 1);
             dst_end = move->dst + move->length;
         }
-        verify(1 + (src_end > dst_end ? src_end : dst_end), moves, count);
+        size_t size = 1 + (src_end > dst_end ? src_end : dst_end);
+        verify(size, moves, count);
+        if (trial % 29 == 0)
+            verify_parallel(size, moves, count, 1);
     }
 }
 
@@ -175,6 +265,30 @@ static void adjacent_rotations(void)
     }
 }
 
+static void fibonacci_budget(void)
+{
+    const ir_move moves[] = { { 0, 14930352, 9227465 }, { 9227465, 0, 14930352 } };
+    const size_t budgets[] = { 0, 1, 256, 1024, 4096 };
+    const size_t staged[] = { 0, 0, 256, 1024, 4096 };
+    const size_t limits[] = { 24157817, 24157817, 94367, 23592, 5898 };
+    ir_plan *plan = NULL;
+    CHECK(ir_plan_build_parallel(&plan, 24157817, moves, COUNT(moves)) == IR_OK);
+    for (size_t i = 0; i < COUNT(budgets); ++i) {
+        CHECK(ir_plan_configure_parallel(plan, budgets[i], SIZE_MAX) == IR_OK);
+        ir_parallel_stats stats = ir_plan_get_parallel_stats(plan);
+        CHECK(stats.longest_component == 24157817);
+        CHECK(stats.max_segment_length == limits[i]);
+        CHECK(stats.scratch_bytes == staged[i]);
+    }
+    CHECK(ir_plan_configure_parallel(plan, 4096, 2415) == IR_OK);
+    ir_parallel_stats limited = ir_plan_get_parallel_stats(plan);
+    CHECK(limited.scratch_bytes <= 2415 && limited.max_segment_length == 10004);
+    CHECK(ir_plan_configure_parallel(plan, 4096, 0) == IR_OK);
+    ir_parallel_stats zero = ir_plan_get_parallel_stats(plan);
+    CHECK(zero.scratch_bytes == 0 && zero.max_segment_length == 24157817);
+    ir_plan_destroy(plan);
+}
+
 int main(void)
 {
     const ir_move right_shift[] = { { 0, 1, 65536 } };
@@ -206,5 +320,13 @@ int main(void)
     validation();
     plan_without_payload();
     long_nine_byte_shifts();
+    const ir_move parallel_paths[] = { { 0, 1, 27 }, { 40, 46, 44 }, { 140, 150, 10 }, { 150, 140, 10 } };
+    const ir_move parallel_cycle[] = { { 0, 89, 55 }, { 55, 0, 89 } };
+    const ir_move parallel_shift[] = { { 1, 4, 97 } };
+    verify_parallel(165, parallel_paths, COUNT(parallel_paths), 4);
+    verify_parallel(146, parallel_cycle, COUNT(parallel_cycle), 4);
+    verify_parallel(102, parallel_shift, COUNT(parallel_shift), 4);
+    verify_parallel(0, NULL, 0, 4);
+    fibonacci_budget();
     puts("All relocation tests passed.");
 }

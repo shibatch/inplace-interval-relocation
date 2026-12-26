@@ -1,6 +1,6 @@
 # In-place interval relocation in C
 
-Relocate overlapping byte ranges within a single buffer using a reusable plan. This C11 sample implements the compressed interval-exchange planner and reverse-wave bulk copying from Naoki Shibata’s [*Compressed Planning for In-Place Interval Relocation: Unit Write Amplification and Bounded-Scratch Parallelism* (arXiv:2612.41375)](https://arxiv.org/abs/2612.41375).
+Relocate overlapping byte ranges within a single buffer using a reusable plan. This C11 sample implements compressed interval-exchange planning, reverse-wave bulk copying, and scratch-budgeted parallel execution from Naoki Shibata’s [*Compressed Planning for In-Place Interval Relocation: Unit Write Amplification and Bounded-Scratch Parallelism* (arXiv:2612.41375)](https://arxiv.org/abs/2612.41375).
 
 ## Quick start
 
@@ -43,7 +43,7 @@ int main(void)
 ```
 
 ```sh
-cc -std=c11 -O2 example.c relocate.c -o example
+cc -std=c11 -O2 -pthread example.c relocate.c -o example
 ./example
 ```
 
@@ -91,7 +91,24 @@ For other layouts, planning starts with the compressed DAG from Section 4. The p
 
 The DAG executor walks dependencies in reverse order, skips virtual edges, and holds one word in a local scalar to close a cycle. Each nonidentity destination receives one logical write, and the executor needs no payload staging buffer.
 
-This sample provides a serial CPU executor. The paper’s scratch-budget selection and parallel scheduling are described in Section 6.
+## Parallel execution
+
+- `ir_plan_build_parallel` builds a reusable compressed layout. Its initial scratch budget is zero.
+- `ir_plan_configure_parallel(plan, scratch_budget, extra_write_budget)` selects the shortest feasible maximum segment length from Section 6. Both limits are in bytes and can be changed at runtime while the plan is idle. Use `SIZE_MAX` for an unrestricted extra-write budget. For an amplification cap `A`, use `floor((A − 1) × moved_bytes)` as the extra-write budget.
+- `ir_plan_get_parallel_stats(plan)` reports the moved bytes, longest real component, selected maximum segment length, and exact number of scratch bytes required. With `Q` scratch bytes and `V` moved bytes, logical write amplification is `1 + Q/V` for `V > 0`.
+- `ir_plan_execute_parallel(plan, buffer, buffer_size, scratch, scratch_size, workers)` applies the selected plan using up to `workers` CPU threads, including the caller. Pass `NULL, 0` when the plan requires zero scratch. The scratch storage is owned by the caller and occupies a separate region from the payload. Release the plan with `ir_plan_destroy`.
+
+At zero budget, open paths, closed cycles, and lanes in a cycle group can execute independently. With a positive budget, the executor saves all paid boundaries before starting any worker that writes payload. Each worker visits only its own segment and writes each of its destination bytes once. The input layout and selected configuration can be reused on other buffers.
+
+For a plan built with `ir_plan_build_parallel`, choose zero staging and request four workers as follows.
+
+```c
+ir_status status = ir_plan_configure_parallel(plan, 0, 0);
+if (status == IR_OK)
+    status = ir_plan_execute_parallel(plan, buffer, buffer_size, NULL, 0, 4);
+```
+
+The planner chooses the segment length on the compressed DAG in `O(P log(1 + C))` time and `O(P)` temporary words, where `C` is the longest real component. For closed layouts the search uses the cycle groups directly. The executor generates work on demand from edge ranks and uses one traversal stack per worker. Builds with C11 threads use the toolchain’s thread-linking flags. For a C11 implementation without threads, the caller executes the same staged plan serially.
 
 ## Planning complexity
 
@@ -170,3 +187,24 @@ The timings below come from a separate run on the same system. The record counts
 | Appendix A long shift | 1 | 4,294,967,296 | 1 | 0 | 1 | 188.47 | 931.61 | 8,589,934,848 |
 
 The serial in-place executor takes longer on layouts like Fibonacci swap and Random 1024, where narrow closed cycles lead to fine-grained copies. For Locality random units, pairwise validation of the 65,536 input moves dominates the full-snapshot time.
+
+### Parallel execution with and without scratch
+
+Both columns use the parallel executor with 16 requested workers on the same paper layouts. The zero-budget run passes `NULL, 0`. The second run has a 4,096-byte capacity and uses the staging amount selected by the planner. Execution times are means of three wall-clock measurements and include boundary staging, starting workers, and moving payload. The command reports budget selection time separately. The caller allocates the staging storage before execution is timed.
+
+```sh
+make bench_relocate
+python3 bench_paper.py --workers 16 --scratch-bytes 4096 \
+    --execute 'Fibonacci swap' --execute 'Gaps 64' --execute 'Random 16' \
+    --execute 'Random 256' --execute 'Random 1024'
+```
+
+| Layout | Max. steps with 0 B | Execute with 0 B (ms) | Scratch used (B) | Max. steps with scratch | Execute with scratch (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci swap | 24,157,817 | 379.23 | 4,096 | 5,898 | 47.66 |
+| Gaps 64 | 496 | 389.11 | 3,105 | 371 | 447.52 |
+| Random 16 | 5,631,865 | 81.17 | 4,096 | 2,250 | 18.19 |
+| Random 256 | 65,985,113 | 2,588.86 | 4,096 | 33,326 | 433.51 |
+| Random 1024 | 308,962,170 | 14,240.92 | 4,096 | 135,629 | 2,200.58 |
+
+For Fibonacci swap, the selected plan has 4,096 independent segments and logical write amplification of `1.000170`. The serial reverse-wave schedule groups the open paths in Gaps 64 into bulk copies. The parallel component executor issues finer-grained copies on that layout, and staging makes it slower on this machine.

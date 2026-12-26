@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "relocate.h"
 
 #include <errno.h>
@@ -10,6 +11,7 @@
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
 #define MIB ((size_t)1024 * 1024)
 #define RUNS 8
+#define PARALLEL_RUNS 3
 
 static void fail(const char *message)
 {
@@ -33,6 +35,14 @@ static double seconds(void)
     return (double)now / CLOCKS_PER_SEC;
 }
 
+static double wall_seconds(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now))
+        fail("Wall-clock timing unavailable.\n");
+    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
 static void print_header(int plan_only)
 {
     printf("%-24s %12s %12s %8s %12s %8s %11s", "Layout", "Buffer bytes", "Moved bytes",
@@ -42,7 +52,7 @@ static void print_header(int plan_only)
     putchar('\n');
 }
 
-static void measure(const char *name, const ir_move *moves, size_t count, int plan_only)
+static size_t layout_size(const ir_move *moves, size_t count)
 {
     size_t size = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -55,6 +65,12 @@ static void measure(const char *name, const ir_move *moves, size_t count, int pl
             size = end;
     }
 
+    return size;
+}
+
+static void measure(const char *name, const ir_move *moves, size_t count, int plan_only)
+{
+    size_t size = layout_size(moves, count);
     ir_plan *plan = NULL;
     double start = seconds();
     require_success(ir_plan_build(&plan, size, moves, count));
@@ -111,6 +127,46 @@ static void measure(const char *name, const ir_move *moves, size_t count, int pl
         printf(" %19" PRIuMAX "\n", staged + moved);
 }
 
+static void measure_parallel(const char *name, const ir_move *moves, size_t count,
+                             size_t workers, size_t budget)
+{
+    size_t size = layout_size(moves, count);
+    ir_plan *plan = NULL;
+    require_success(ir_plan_build_parallel(&plan, size, moves, count));
+    unsigned char *buffer = malloc(size ? size : 1);
+    if (!buffer)
+        require_success(IR_NOMEM);
+    memset(buffer, 0x5a, size);
+
+    const size_t budgets[] = { 0, budget };
+    size_t cases = budget ? COUNT(budgets) : 1;
+    for (size_t i = 0; i < cases; ++i) {
+        double start = wall_seconds();
+        require_success(ir_plan_configure_parallel(plan, budgets[i], SIZE_MAX));
+        double selection_us = (wall_seconds() - start) * 1e6;
+        ir_parallel_stats stats = ir_plan_get_parallel_stats(plan);
+        unsigned char *scratch = NULL;
+        if (stats.scratch_bytes) {
+            scratch = malloc(stats.scratch_bytes);
+            if (!scratch)
+                require_success(IR_NOMEM);
+            memset(scratch, 0x5a, stats.scratch_bytes);
+        }
+
+        start = wall_seconds();
+        for (int run = 0; run < PARALLEL_RUNS; ++run)
+            require_success(ir_plan_execute_parallel(plan, buffer, size, scratch,
+                                                     stats.scratch_bytes, workers));
+        double elapsed_ms = (wall_seconds() - start) * 1e3 / PARALLEL_RUNS;
+        free(scratch);
+        printf("%-24s %8zu %12zu %12zu %13zu %12.3f %13.6f\n", name, workers,
+               budgets[i], stats.scratch_bytes, stats.max_segment_length, selection_us, elapsed_ms);
+        fflush(stdout);
+    }
+    free(buffer);
+    ir_plan_destroy(plan);
+}
+
 static void builtin_cases(void)
 {
     /* Sections 2.1 and 4.4, and Appendix A.4.1 of the paper. */
@@ -161,10 +217,14 @@ static size_t read_number(const char **cursor, const char *delimiters)
 }
 
 /* Each layout is a name line, a record count, then src dst length rows. */
-static void input_cases(int plan_only)
+static void input_cases(int plan_only, size_t workers, size_t budget)
 {
     char name[128], line[128];
-    print_header(plan_only);
+    if (workers)
+        printf("%-24s %8s %12s %12s %13s %12s %13s\n", "Layout", "Workers", "Budget bytes",
+               "Scratch bytes", "Max. segment", "Select (us)", "Execute (ms)");
+    else
+        print_header(plan_only);
     while (fgets(name, sizeof(name), stdin)) {
         name[strcspn(name, "\r\n")] = '\0';
         if (!name[0] || !fgets(line, sizeof(line), stdin))
@@ -184,7 +244,10 @@ static void input_cases(int plan_only)
             moves[i].dst = read_number(&cursor, " \t");
             moves[i].length = read_number(&cursor, "\r\n");
         }
-        measure(name, moves, count, plan_only);
+        if (workers)
+            measure_parallel(name, moves, count, workers, budget);
+        else
+            measure(name, moves, count, plan_only);
         free(moves);
     }
     if (ferror(stdin))
@@ -196,9 +259,16 @@ int main(int argc, char **argv)
     if (argc == 1)
         builtin_cases();
     else if (argc == 2 && strcmp(argv[1], "--stdin") == 0)
-        input_cases(0);
+        input_cases(0, 0, 0);
     else if (argc == 2 && strcmp(argv[1], "--plan-only") == 0)
-        input_cases(1);
-    else
-        fail("Usage: bench_relocate [--stdin | --plan-only]\n");
+        input_cases(1, 0, 0);
+    else if (argc == 4 && strcmp(argv[1], "--parallel") == 0) {
+        const char *threads_arg = argv[2], *scratch_arg = argv[3];
+        size_t workers = read_number(&threads_arg, "");
+        size_t budget = read_number(&scratch_arg, "");
+        if (!workers)
+            fail("Parallel execution needs at least one worker.\n");
+        input_cases(0, workers, budget);
+    } else
+        fail("Usage: bench_relocate [--stdin | --plan-only | --parallel WORKERS SCRATCH_BYTES]\n");
 }
