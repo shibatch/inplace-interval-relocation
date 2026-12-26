@@ -39,7 +39,7 @@ Ranges difference(const Ranges& a, const Ranges& b) {
 // Validate identities too, before omitting them from the physical work.
 /// Reject zero lengths, out-of-bounds endpoints, misalignment and overlapping rows. The caller
 /// supplies a positive unit.
-Moves validated(size_t bytes, const Moves& input, size_t unit) {
+Moves normalizeInput(size_t bytes, const Moves& input, size_t unit) {
     for (auto m : input) {
         if (!m.length() || m.length()>bytes || std::max(m.source(),m.destination())>bytes-m.length())
             throw std::invalid_argument("Invalid interval bounds");
@@ -50,6 +50,24 @@ Moves validated(size_t bytes, const Moves& input, size_t unit) {
     sortedRanges(input,false);
     Moves real;
     for (auto m : input) if (!m.identity()) real.push_back(m);
+    // In source order, extend each translation to the maximal matching run.
+    // Both ends are in bounds, so neither endpoint nor the new length can wrap.
+    std::sort(real.begin(), real.end(), [](Move a, Move b) {
+        return a.source() < b.source();
+    });
+    size_t used = 0;
+    for (auto m : real) {
+        if (used) {
+            const auto last = real[used-1];
+            if (last.source()+last.length() == m.source() &&
+                last.destination()+last.length() == m.destination()) {
+                real[used-1] = Move(last.source(), last.destination(), last.length()+m.length());
+                continue;
+            }
+        }
+        real[used++] = m;
+    }
+    real.erase(real.begin()+used, real.end());
     return real;
 }
 

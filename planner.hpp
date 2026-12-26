@@ -97,7 +97,8 @@ private:
     Moves copies_;
 };
 /// Check bounds, alignment and within-row overlaps before discarding identities.
-Moves validated(size_t bytes, const Moves& moves, size_t unit);
+/// Return maximal translations in increasing source order.
+Moves normalizeInput(size_t bytes, const Moves& moves, size_t unit);
 /// Append virtual edges from destination-only to source-only bytes to close the mapping.
 Moves completeMapping(const Moves& moves);
 } // namespace relocation::detail

@@ -1,5 +1,3 @@
 /example
-/example_omp
 /tests
-/tests_omp
 __pycache__/

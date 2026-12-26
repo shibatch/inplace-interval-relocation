@@ -1,6 +1,3 @@
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 #include "relocation.hpp"
 #include <algorithm>
 #include <chrono>
@@ -17,13 +14,13 @@ using namespace relocation;
 using Byte = unsigned char;
 using Moves = std::vector<Move>;
 constexpr size_t K = 4096;
-/// The three planning policies share the same replay engine. Wave, Rotate and Full serve as
+/// The three planning policies share the same replay engine. Rotate and Full serve as
 /// direct baselines.
-enum Method { Wave, Rotate, Snapshot, Reuse, Full, Cycle };
-constexpr const char* names[] = {"Wave","Rotate","Snapshot","Reuse","Full","Cycle"};
+enum Method { Rotate, Snapshot, Reuse, Full, Cycle };
+constexpr const char* names[] = {"Rotate","Snapshot","Reuse","Full","Cycle"};
 
 #ifdef AUDIT
-/// Single-threaded observer for the counting build. Rotate supplies the reference order for
+/// Observer for the counting build. Rotate supplies the reference order for
 /// Equal swap on the same pair of buffers.
 class Audit {
     using Transfer = std::tuple<void*,const void*,size_t>;
@@ -193,11 +190,7 @@ class Benchmark {
 #endif
         if (plan) plan->execute(p,n_,s,k);
         else if (method == Rotate) Rotation(s,k).run(p,moves_[0].length(),moves_[1].length());
-        else if (method == Wave) {
-            moveBytes(s,p,1);
-            for (size_t i=1; i<n_; ++i) moveBytes(p+i-1,p+i,1);
-            moveBytes(p+n_-1,s,1);
-        } else {
+        else {
             copyBytes(s,p,n_);
             for (auto m : moves_) copyBytes(p+m.destination(),s+m.source(),m.length());
         }
@@ -223,36 +216,6 @@ public:
         for (auto m : moves_)
             for (size_t i=0; i<m.length(); ++i) expected_[m.destination()+i] = value(m.source()+i);
     }
-#ifdef _OPENMP
-    /// Time independent replays of one immutable Reuse plan. Rotate team size
-    /// each round and verify the entire payload outside the timed interval.
-    void scaling() {
-        using Clock = std::chrono::steady_clock;
-        using Ms = std::chrono::duration<double,std::milli>;
-        const Plan plan(n_,moves_,K,{4194304,262144,32768});
-        Buffer slots(8*K);
-        auto p=payload_.data();
-        for (int round=0; round<=12; ++round) {
-            for (int i=0; i<4; ++i) {
-                int workers=1<<((round+i)%4);
-                int observed=0;
-                #pragma omp parallel num_threads(workers)
-                {
-                    #pragma omp single
-                    observed=omp_get_num_threads();
-                }
-                if (observed!=workers) throw std::runtime_error("OpenMP team size unavailable");
-                for (size_t j=0; j<n_; ++j) p[j]=value(j);
-                auto start=Clock::now();
-                plan.executeParallel(p,n_,slots.data(),workers*K,K,workers);
-                auto end=Clock::now();
-                if (!std::equal(expected_.begin(),expected_.end(),p)) throw std::logic_error(label_);
-                if (round) std::printf("%s,%d,%d,%zu,%zu,%zu,%.6f\n",label_,round,workers,n_,
-                                       workers*K,plan.transfers(),Ms(end-start).count());
-            }
-        }
-    }
-#endif
     /// Run each method once per round, rotating the first method. A trials value of zero runs
     /// only the counting round.
     void measure(const std::vector<Method>& methods, int trials=5) {
@@ -296,16 +259,6 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     Benchmark("Coprime rotation",coprime).measure(pair,0);
     std::fputs("Equal swap: all three ordered transfer traces match.\n",stderr);
 #else
-#ifdef _OPENMP
-    if (argc==2 && std::string(argv[1])=="--scaling") {
-        omp_set_dynamic(0);
-        std::puts("case,trial,workers,V,reserved,transfers,execute_ms");
-        Benchmark("Equal",equal).scaling();
-        Benchmark("Fibonacci",fib).scaling();
-        Benchmark("Random",layout("random-1024",1024)).scaling();
-        return 0;
-    }
-#endif
     std::puts("case,method,trial,V,limit,plan_ms,execute_ms,combined_ms");
     std::string option = argc>1 ? argv[1] : "";
     if (option=="--extended") {
@@ -326,11 +279,10 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
         Benchmark("Random 16",layout("random-16",16)).measure(policies);
     } else if (option.empty()) {
         const std::vector<Method> all{Rotate,Snapshot,Reuse,Full};
-        Benchmark("Left",swapBlocks(1,4194303),1).measure({Wave,Rotate,Snapshot});
         Benchmark("Coprime",coprime).measure(all);
         Benchmark("Equal",equal).measure(all);
         Benchmark("Fibonacci",fib).measure(all);
-        Benchmark("Random",layout("random-1024",1024)).measure({Snapshot,Reuse,Full});
+        Benchmark("Random",layout("random-1024",1024)).measure({Reuse,Full});
     } else return 2;
 #endif
 }

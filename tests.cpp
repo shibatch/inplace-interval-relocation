@@ -68,10 +68,10 @@ public:
     }
 };
 
-/// Compare a plan against simultaneous moves from an untouched copy. Check scratch limits,
-/// audit small plans and verify worker-slot padding in OpenMP builds.
+/// Compare a plan against simultaneous moves from an untouched copy. Check scratch limits
+/// and independently replay small plans.
 void verify(size_t n, const Moves& moves, size_t k, std::vector<size_t> thresholds,
-            Policy policy=Policy::FirstReturn, size_t unit=1, int workers=3) {
+            Policy policy=Policy::FirstReturn, size_t unit=1) {
     Plan plan(n,moves,k,thresholds,unit,policy);
     Bytes input(n);
     for (auto& v:input) v=static_cast<unsigned char>(rng());
@@ -89,17 +89,6 @@ void verify(size_t n, const Moves& moves, size_t k, std::vector<size_t> threshol
     plan.execute(actual.data(),n,tmp.data(),tmp.size());
     check(actual==expected);
     if (n<=512) Audit(plan,input).verify(expected);
-#ifdef _OPENMP
-    actual=input;
-    const size_t slot=peak ? peak+7 : 0;
-    Bytes slots(slot*workers,0xa5);
-    plan.executeParallel(actual.data(),n,slots.data(),slots.size(),slot,workers);
-    check(actual==expected);
-    for (int t=0;t<workers;++t)
-        for (size_t i=peak;i<slot;++i) check(slots[t*slot+i]==0xa5);
-#else
-    (void)workers;
-#endif
 }
 
 /// Exercise 20,000 reproducible layouts with independently shuffled rows, varying gaps,
@@ -154,15 +143,60 @@ int main() {
             verify(a+b,{{0,b,a},{a,0,b}},k,{96,32});
             verify(a+b,{{0,a,b},{b,0,a}},k,{});
         }
-    for (int t=1;t<=4;++t) {
-        verify(200006,{{0,100003,100003},{100003,0,100003}},4096,{},Policy::FirstReturn,1,t);
-        verify(317811,{{0,196418,121393},{121393,0,196418}},4096,{65536,16384,8192},Policy::FirstReturn,1,t);
+    {
+        verify(200006,{{0,100003,100003},{100003,0,100003}},4096,{},Policy::FirstReturn,1);
+        verify(317811,{{0,196418,121393},{121393,0,196418}},4096,{65536,16384,8192},Policy::FirstReturn,1);
     }
     check(Plan(4194303,{{0,2097151,2097152},{2097152,0,2097151}},4096).transfers()==1541);
     check(Plan(24157817,{{0,14930352,9227465},{9227465,0,14930352}},4096,
                {4194304,262144,32768}).transfers()==7774);
     size_t length=std::numeric_limits<size_t>::max()/4;
     check(Plan(3*length+1,{{0,1,length},{2*length+1,2*length,length}}).movedBytes()==2*length);
+    // Only boundaries adjacent in both rows and in the same order disappear.
+    verify(12, {{4,8,4},{8,0,4},{0,4,4}}, 3, {});
+    verify(16, {{4,10,2},{0,6,2},{2,8,2},{12,12,4}}, 4, {}, Policy::FirstReturn,2);
+    verify(12, {{0,6,2},{2,9,2}}, 4, {});  // gap in the destination
+    verify(12, {{0,6,2},{3,8,2}}, 4, {});  // gap in the source
+    verify(12, {{0,8,2},{2,6,2}}, 4, {});  // reversed destinations
+    rejects([] { Plan(10,{{0,4,2},{2,6,2},{5,5,1}}); });
+    const size_t a=16777223, b=8388621, c=5592410, n=a+b+c;
+    const Moves split{{a,c+a,b},{a+b,0,c},{0,c,a}};
+    const Moves joined{{0,c,a+b},{a+b,0,c}};
+    for (const auto& levels : std::vector<std::vector<size_t>>{{},{4194304,262144,32768}}) {
+        const Plan x(n,split,4096,levels), y(n,joined,4096,levels);
+        check(x.records()==y.records() && x.transfers()==y.transfers());
+        check(x.managedWrites()==y.managedWrites() && x.scratchWrites()==y.scratchWrites());
+        check(x.transfers()==(levels.empty()?8213u:8214u));
+    }
+    // Public speed preset used in the README and the general benchmark.
+    check(Plan::fast(n,split).transfers()==8214);
+    check(Plan::fast(256,{{0,80,176}}).waves()==3);
+    check(Plan::fast(0,{}).peakScratch()==0);
+    rejects([] { Plan::fast(10,{{0,5,6}}); });
+    // Exercise the public scratch budget at and around all three stage boundaries.
+    {
+        constexpr size_t half = 65553;
+        const Moves swap{{0,half,half},{half,0,half}};
+        Bytes input(2*half);
+        for (size_t i=0; i<input.size(); ++i) input[i] = static_cast<unsigned char>(i);
+        Bytes expected = input;
+        std::rotate(expected.begin(), expected.begin()+half, expected.end());
+        for (size_t limit : {0,1,7,4096,32767,32768,32769,65536,262143,262144,
+                             262145,4194303,4194304,4194305}) {
+            const auto plan = Plan::fast(input.size(), swap, limit);
+            check(plan.peakScratch() <= limit);
+            Bytes data = input, scratch(plan.peakScratch());
+            if (scratch.empty()) plan.execute(data.data(),data.size());
+            else {
+                rejects([&]{ plan.execute(data.data(),data.size(),scratch.data(),scratch.size()-1); });
+                check(data == input);
+                plan.execute(data.data(),data.size(),scratch.data(),scratch.size());
+            }
+            check(data == expected);
+            if (limit == 65536) check(plan.peakScratch() > 4096);
+        }
+        check(Plan::fast(n,split,4096).transfers() == Plan::fast(n,split).transfers());
+    }
     randomLayouts();
     std::cout<<"Passed 20,000 randomized layouts and all targeted cases.\n";
 }

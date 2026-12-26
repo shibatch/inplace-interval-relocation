@@ -1,9 +1,6 @@
 #include "relocation.hpp"
 #include <cstring>
 #include <stdexcept>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 
 namespace relocation {
 #ifdef SHARED_COPY
@@ -13,9 +10,7 @@ void sharedCopy(void*, const void*, size_t);
 #endif
 
 // Each executor owns its stack and private word. No allocation during replay.
-/// A worker-local interpreter for a borrowed immutable plan. The stack holds suspended
-/// instructions and the private word holds small cycle saves. No state is shared between
-/// workers except the plan and payload.
+/// Replay one plan with a private temporary and an explicit traversal stack.
 class Plan::Interpreter {
     /// One pending instruction with its inherited payload shift, byte width and current
     /// iteration.
@@ -50,7 +45,7 @@ class Plan::Interpreter {
     unsigned char word_[sizeof(size_t)];
     std::vector<Frame> stack_;
 
-    /// Select the base address for this worker's chosen memory space.
+    /// Select the base address for the requested address space.
     unsigned char* address(Space s) {
         if (s==Space::Data) return data_;
         return s==Space::Scratch ? scratch_ : word_;
@@ -106,43 +101,4 @@ void Plan::execute(void* data, size_t bytes, void* scratch, size_t available) co
     Interpreter(*this,data,scratch).range(0,roots_.size());
 }
 
-#ifdef _OPENMP
-/// Validate the complete slot array before writing. Run ordered gaps on the first worker and
-/// distribute only independent roots and outer iterations. Join the team before advancing to
-/// the next group.
-void Plan::executeParallel(void* data, size_t bytes, void* scratch, size_t available,
-                           size_t slotBytes, int workers) const {
-    if (workers<1 || slotBytes>available/size_t(workers) || (slotBytes && !scratch))
-        throw std::invalid_argument("Invalid worker count or scratch slots");
-    check(data,bytes,scratch,slotBytes);
-    if (workers==1 || independent_.empty()) return execute(data,bytes,scratch,slotBytes);
-
-    std::vector<Interpreter> team;
-    team.reserve(workers);
-    for (int i=0; i<workers; ++i) {
-        auto slot=slotBytes ? static_cast<unsigned char*>(scratch)+i*slotBytes : nullptr;
-        team.emplace_back(*this,data,slot);
-    }
-    size_t cursor=0;
-    for (auto [begin,end] : independent_) {
-        team.front().range(cursor,begin);
-        // Only outer slice loops are independent. Inner repetitions stay ordered.
-        #pragma omp parallel num_threads(workers)
-        {
-            size_t tid=omp_get_thread_num(), count=omp_get_num_threads();
-            for (size_t j=begin; j<end; ++j) {
-                auto root=roots_[j];
-                const auto& op=code_[root];
-                if (op.op()==Op::Repeat && op.count()>1) {
-                    #pragma omp for schedule(static) nowait
-                    for (size_t i=0; i<op.count(); ++i)
-                        team[tid].run(op.first(),op.offset(i));
-                } else if ((j-begin)%count==tid) team[tid].run(root);
-            }
-        }
-        cursor=end;
-    }
-    team.front().range(cursor,roots_.size());
-}
-#endif
 } // namespace relocation

@@ -29,7 +29,7 @@ public:
 /// FirstReturn uses contraction. PreferWaves also tries a bounded backward traversal on
 /// partial layouts.
 enum class Policy { FirstReturn, PreferWaves };
-/// Address spaces for the payload, caller-owned scratch and a worker's private word.
+/// Address spaces for the payload, caller-owned scratch and the private word.
 enum class Space { Data, Scratch, Word };
 /// A single transfer, two ordered children, or a child repeated at shifted offsets.
 enum class Op { Copy, Sequence, Repeat };
@@ -97,7 +97,8 @@ class Plan {
 public:
     /// Compile moves for a payload of the specified byte size. Sources must be disjoint from
     /// other sources and destinations from other destinations. Cross-row overlap is allowed.
-    /// @param scratch Per-worker budget rounded down to a multiple of unit. Zero permits
+    /// The planner coalesces adjacent source runs with adjacent destinations in the same order.
+    /// @param scratch Scratch budget rounded down to a multiple of unit. Zero permits
     /// private-word saves only.
     /// @param thresholds Optional decreasing intermediate byte limits above the rounded
     /// budget. Ignored for zero budget. Partial layouts skip intermediate execution.
@@ -110,19 +111,22 @@ public:
          std::vector<size_t> thresholds = {}, size_t unit = 1,
          Policy policy = Policy::FirstReturn, bool blocking = true);
 
+    /// Build a byte-oriented plan. scratchBytes limits caller-owned temporary
+    /// data at execution time. Zero disables external scratch. Supply only the
+    /// peakScratch() bytes required by the result. No data pointers are retained.
+    static Plan fast(size_t bytes, const std::vector<Move>& moves,
+                     size_t scratchBytes = 4096) {
+        std::vector<size_t> levels{4194304, 262144, 32768};
+        // The last stage already handles everything that fits in scratch.
+        while (!levels.empty() && levels.back() <= scratchBytes) levels.pop_back();
+        return Plan(bytes, moves, scratchBytes, std::move(levels), 1, Policy::PreferWaves);
+    }
+
     /// Apply the plan once in entry order. Each destination receives the original source
     /// bytes. Other bytes stay unchanged. Supply the planned payload size or more and a
     /// disjoint scratch area of at least peakScratch() bytes, optional at zero peak. Invalid
     /// sizes or missing required buffers throw std::invalid_argument before the first write.
     void execute(void* data, size_t bytes, void* scratch = nullptr, size_t available = 0) const;
-#ifdef _OPENMP
-    /// Produce the same result as execute using up to workers OpenMP threads. Supply workers >
-    /// 0 and available >= workers * slotBytes with slotBytes >= peakScratch(). Each worker has
-    /// a separate slot disjoint from the payload. Invalid sizes or counts throw
-    /// std::invalid_argument. Only independent slices run concurrently.
-    void executeParallel(void* data, size_t bytes, void* scratch, size_t available,
-                         size_t slotBytes, int workers) const;
-#endif
     /// Read-only instruction array in child-before-parent order. Indices are local to this
     /// plan.
     const std::vector<Instruction>& instructions() const { return code_; }
@@ -144,13 +148,13 @@ public:
     size_t finalSnapshot() const { return snapshot_; }
     /// Logical managed ranges counted by the paper model before instruction optimizations.
     size_t managedRanges() const { return ranges_; }
-    /// Minimum caller scratch bytes per worker. Excludes the execution stack and private word.
+    /// Minimum caller scratch bytes for execution. Excludes the execution stack and private word.
     size_t peakScratch() const { return peak_; }
     /// Dynamic transfer count after expanding all repeats, including both kinds of saves.
     size_t transfers() const { return calls_; }
     /// Transfers whose destination is the managed payload.
     size_t managedCalls() const { return managedCalls_; }
-    /// Transfers into a worker's private word.
+    /// Transfers into the private word.
     size_t privateSaves() const { return privateSaves_; }
     /// Transfers into caller-provided scratch, including repeated reuse of a slot.
     size_t scratchSaves() const { return saves_; }
@@ -169,14 +173,12 @@ public:
 private:
     /// Translates one reduction into this plan's instruction array.
     class Compiler;
-    /// Replays the finished program with per-worker state.
+    /// Replays the finished program with a private stack.
     class Interpreter;
     /// Append one node after its children and return its stable array index.
     size_t append(Instruction op);
     /// Schedule a root for execution, ignoring the empty-program sentinel.
     void enter(size_t id);
-    /// Register the nonempty suffix of entries starting at begin as independent slices.
-    void finishSlices(size_t begin);
     /// Compute stack depth and dynamic transfer statistics from the completed program.
     void measure();
     /// Check payload size and one scratch slot. Buffer disjointness remains the caller's
@@ -189,6 +191,5 @@ private:
     size_t saves_ = 0, copied_ = 0, managed_ = 0, saved_ = 0;
     std::vector<Instruction> code_;
     std::vector<size_t> roots_;
-    std::vector<std::pair<size_t,size_t>> independent_;
 };
 } // namespace relocation

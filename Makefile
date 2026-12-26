@@ -8,16 +8,12 @@ all: example
 example tests: %: %.cpp $(SOURCES) $(HEADERS)
 	$(CXX) -std=c++17 $(CXXFLAGS) $< $(SOURCES) -o $@
 
-example_omp tests_omp: %_omp: %.cpp $(SOURCES) $(HEADERS)
-	$(CXX) -std=c++17 $(CXXFLAGS) -fopenmp $< $(SOURCES) -o $@
 
 test: tests
 	./tests
 
-test-omp: tests_omp
-	OMP_DYNAMIC=FALSE ./tests_omp
 
 clean:
-	rm -f example example_omp tests tests_omp
+	rm -f example tests
 
-.PHONY: all test test-omp clean
+.PHONY: all test clean

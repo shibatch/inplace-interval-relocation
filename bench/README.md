@@ -1,28 +1,73 @@
 # Optional measurements
 
-Run one command from the repository root with Python 3 and GCC. The script compiles a temporary executable, streams the deterministic inputs to it and prints results to standard output. No input files or installed packages are needed.
+Run these commands at the repository root with Python 3 and GCC. Each builds a temporary executable, generates its inputs and checks the output. The library itself needs neither Python nor these benchmark files.
+
+## General interval comparison
 
 ```sh
-python3 bench/run.py audit
-python3 bench/run.py pairs
-python3 bench/run.py pairs --shared
-python3 bench/run.py policies
-python3 bench/run.py comparison
-python3 bench/run.py extended
-python3 bench/run.py scaling
+python3 bench/run.py direct
+python3 bench/run.py metadata
 ```
 
-| Suite | What it measures |
+The first command compares two ways to apply **the same interval list**. Each method receives the original bytes, all requested moves and a 4 KiB payload scratch limit. Every destination must contain the original source bytes and every other byte must keep its initial value. Both validate the list, omit identities and combine adjacent translations. Neither receives a rotation length or a hint about the layout. The [input generator](synthetic_generator.py) produces the ten [layouts](#layouts) in the main comparison.
+
+### Direct
+
+[Direct](direct.cpp) implements backward path traversal and the classical cycle method with a visited bitmap. The [introduction of Dudek, Gawrychowski and Pokorski](https://arxiv.org/abs/2101.03978) describes marking processed elements of a permutation. We adapted that idea to partial interval mappings and added the following optimizations for this benchmark.
+
+1. Sort the intervals by destination. Index every 4 KiB page so a destination can be traced back to its source without building a per-byte address table.
+2. Start with destinations whose old bytes are never read. Copy backward until reaching a source outside the destination set. Mark each written position in the bitmap.
+3. Each remaining unvisited destination is on a cycle. Save its byte, move the predecessors into place and restore the saved byte at the end.
+4. During either traversal, track the shortest distance to the end of any range along that route. Adjacent bytes within that distance follow the same route. Process the rest of the batch with bulk copies, up to 4,096 bytes including the first byte.
+
+For example, on a path from A to B to C, Direct copies B to C and A to B. If C also feeds A, Direct saves C first and restores it at A. Finding the next address, marking visits and moving data are interleaved. The Direct object is consumed by one execution.
+
+### Fast
+
+[Plan::fast()](../relocation.hpp) is the same call used in the [quick start](../README.md#quick-start). The planner groups neighboring copies and reuses a 4 KiB buffer. For layouts where source and destination sets differ, it tries to fill safe destinations in successive rounds. The benchmark uses the same settings for every layout. The archived runs used the equivalent constructor arguments now wrapped by `Plan::fast()`.
+
+### Layouts
+
+B means bytes. One KiB is 1,024 bytes, one MiB is 1,024 KiB and one GiB is 1,024 MiB. In an adjacent exchange, the original blocks A and B trade places without changing the byte order inside either block. Set `m = 16,777,216` bytes.
+
+| Name | Input |
 | --- | --- |
-| audit | Count writes and calls and compare the three ordered Equal traces |
-| pairs | Equal and Fibonacci, 42 rounds with rotated order |
-| policies | Cycle, Snapshot and Reuse on five layouts |
-| comparison | Standard comparisons including the full-buffer reference |
-| extended | Near-equal swap, Three blocks, Random 64 and Random 256 |
-| scaling | OpenMP Reuse with 1, 2, 4 and 8 workers and 4 KiB per worker |
+| Equal swap, Skew swap, Near-equal swap | Adjacent exchanges with lengths `(m, m)`, `(m, 1)` and `(m + 1, m)`, respectively. |
+| Fibonacci swap | Exchange 9,227,465 and 14,930,352 bytes, two consecutive Fibonacci numbers. |
+| Coprime rotation | Exchange 2,097,152 and 2,097,151 bytes. Their greatest common divisor is one, so the permutation has a single cycle. |
+| Three blocks | Rearrange ABC into CAB using three input records. The first two become one translation. |
+| Random 16, 64, 256 or 1024 | Shuffle that many adjacent blocks, each between 32 KiB and 1 MiB. The number counts blocks. |
+| Gaps 64 | Shuffle 64 blocks with independently chosen gaps before the source and destination blocks. |
 
-The comparison and scaling runs use Random 1024. Allow at least 2 GiB free memory. The comparison can take several minutes. Use `--shared` on a serial timing suite to route all transfers through the same byte loop. The default uses standard library copies.
+The direct comparison uses all the layouts above except Coprime rotation, which appears in the separate research experiments.
 
-For an affinity-controlled serial run on Linux, use e.g. `taskset -c 2 python3 bench/run.py pairs` with an available logical CPU. For scaling, choose eight available CPU places. The recorded run used `OMP_PROC_BIND=close` and `OMP_PLACES='{2},{3},{4},{5},{6},{7},{8},{0}'`.
+### Timing and validation
 
-The root README reports the original measurements. These commands collect new trials. The captured-layout counts and threshold sweeps are from the separate paper evaluation kit.
+Allow at least 2 GiB of free memory. The largest case can take several minutes. The commands print a Markdown table to standard output when the run finishes. To capture raw results separately and pin execution to an available logical CPU on Linux, use for example
+
+```sh
+taskset -c 2 python3 bench/run.py direct > timings.md 2> trials.txt
+taskset -c 2 python3 bench/run.py metadata > memory.md 2> allocations.txt
+```
+
+Each direct run uses C++17 at `-O3`, the standard library for bulk transfers and inline assignments for the first byte of a Direct traversal. The clock includes construction and execution for both methods. Preparing the original bytes, allocating the common buffers, checking results and destroying objects are outside the timed region. Each round restores the same input, alternates which method goes first and checks the entire array against an independent result built from the original bytes. The reference array is inaccessible to both methods.
+
+Each raw timing row contains layout, round, method, construction ms, execution ms and total ms. Round zero warms up each method. The table divides the median Direct total by the median Fast total over three measured rounds. Run the command again for an independent repeat. The README includes the first experiment and a repeat after integrating the harness into this repository. The two runs use the same algorithm, inputs and compiler flags.
+
+### Metadata
+
+The metadata command uses a [separate allocation counter](allocation.hpp) so instrumentation stays outside timing runs. It reports live heap bytes requested via scalar C++ `operator new` during construction. Peak is the maximum above the initial baseline. Retained is the amount still live when construction returns. Raw rows contain layout, Direct peak, Direct retained, Plan peak and Plan retained in bytes. These counts exclude the shared input list, payload, external scratch, stack, allocator overhead and execution-time workspace. No metadata limit is imposed.
+
+## Other suites
+
+These experiments reproduce individual steps of the paper. Cycle resolves all dependencies before execution. Snapshot stops when the remaining path starts fit in scratch. Reuse processes successive slices in the same scratch buffer. The rotation reference exchanges two adjacent blocks. The full-buffer reference saves a copy of the entire input. The Equal trace records each source, destination and length on Equal swap.
+
+| Command after `python3 bench/run.py` | Purpose |
+| --- | --- |
+| `audit` | Count writes and transfers and compare the three ordered Equal swap traces |
+| `pairs` | Equal and Fibonacci swaps over 42 rounds with rotated order |
+| `policies` | Cycle, Snapshot and Reuse on five layouts |
+| `comparison` | Compare with the specialized rotation and full-buffer references |
+| `extended` | Near-equal swap, Three blocks, Random 64 and Random 256 |
+
+Use `--shared` with pairs, policies, comparison or extended to route transfers through the same overlap-safe byte loop. The default uses standard library copies. The comparison suite includes Random 1024. Captured layouts and threshold sweeps in the main README come from the separate paper evaluation kit.

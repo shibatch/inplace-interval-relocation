@@ -13,11 +13,6 @@ size_t Plan::append(Instruction op) {
 void Plan::enter(size_t id) {
     if (id!=none) roots_.push_back(id);
 }
-/// Mark entries [begin,current end) as one independent group. A stage boundary still orders
-/// this group with respect to later stages.
-void Plan::finishSlices(size_t begin) {
-    if (begin<roots_.size()) independent_.emplace_back(begin,roots_.size());
-}
 
 /// Emit one copy. A width of zero obtains its size from the enclosing path window.
 size_t Plan::Compiler::copy(S to, size_t dst, S from, size_t src, size_t width) {
@@ -57,7 +52,6 @@ void Plan::Compiler::compile(bool terminal) {
     for (auto m : stage_.waveCopies())
         out_.enter(copy(S::Data,m.destination(),S::Data,m.source(),m.length()));
 
-    const auto begin = out_.entries().size();
     for (auto band : stage_.cycles()) {
         auto id = band.path();
         if (path(id).holes()==0) {
@@ -71,7 +65,6 @@ void Plan::Compiler::compile(bool terminal) {
     if (!terminal)
         for (auto band : active)
             if (path(band.path()).edges()>1) slices(band,false);
-    if (!stage_.partial()) out_.finishSlices(begin);
     if (terminal) snapshot(active);
 }
 

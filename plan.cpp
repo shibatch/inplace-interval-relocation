@@ -27,7 +27,7 @@ Plan::Plan(size_t bytes, const Moves& moves, size_t scratch, std::vector<size_t>
             throw std::invalid_argument("Thresholds must be aligned, decreasing and above scratch");
     levels.push_back(capacity_);
 
-    auto input=validated(bytes,moves,unit);
+    auto input=normalizeInput(bytes,moves,unit);
     for (auto m : input) moved_+=m.length();
     for (auto threshold : levels) {
         const Planner stage(input, threshold, capacity_, policy);
