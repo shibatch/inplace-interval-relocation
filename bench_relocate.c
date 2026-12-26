@@ -86,10 +86,21 @@ static void measure(const char *name, const ir_move *moves, size_t count, int pl
     double proposed_ms = (seconds() - start) * 1e3 / RUNS;
     ir_plan_destroy(plan);
 
+    size_t scratch_size = moved ? size : 0;
+    unsigned char *scratch = NULL;
+    if (scratch_size) {
+        scratch = malloc(scratch_size);
+        if (!scratch)
+            require_success(IR_NOMEM);
+        /* Touch the scratch pages before starting the snapshot timer. */
+        memset(scratch, 0x5a, scratch_size);
+    }
     start = seconds();
     for (int i = 0; i < RUNS; ++i)
-        require_success(ir_reference_execute(buffer, size, moves, count));
+        require_success(ir_reference_execute_with_scratch(buffer, size, moves, count,
+                                                          scratch, scratch_size));
     double snapshot_ms = (seconds() - start) * 1e3 / RUNS;
+    free(scratch);
     free(buffer);
 
     printf(" %13.6f %18.6f", proposed_ms, snapshot_ms);

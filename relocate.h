@@ -43,4 +43,10 @@ void ir_plan_destroy(ir_plan *plan);
 ir_status ir_reference_execute(void *buffer, size_t buffer_size,
                                const ir_move *moves, size_t count);
 
+/* Use caller-owned scratch of at least buffer_size bytes when moves do work.
+ * The scratch, buffer, and move array must occupy disjoint storage. */
+ir_status ir_reference_execute_with_scratch(void *buffer, size_t buffer_size,
+                                            const ir_move *moves, size_t count,
+                                            void *scratch, size_t scratch_size);
+
 #endif

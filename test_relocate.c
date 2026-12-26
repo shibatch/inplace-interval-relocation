@@ -30,7 +30,8 @@ static ir_plan_stats verify(size_t size, const ir_move *moves, size_t count)
 {
     unsigned char *expected = malloc(size);
     unsigned char *actual = malloc(size);
-    CHECK(expected && actual);
+    unsigned char *scratch = malloc(size);
+    CHECK(expected && actual && scratch);
 
     ir_plan *plan = NULL;
     CHECK(ir_plan_build(&plan, size, moves, count) == IR_OK);
@@ -39,11 +40,12 @@ static ir_plan_stats verify(size_t size, const ir_move *moves, size_t count)
         for (size_t i = 0; i < size; ++i)
             expected[i] = (unsigned char)next_random();
         memcpy(actual, expected, size);
-        CHECK(ir_reference_execute(expected, size, moves, count) == IR_OK);
+        CHECK(ir_reference_execute_with_scratch(expected, size, moves, count, scratch, size) == IR_OK);
         CHECK(ir_plan_execute(plan, actual, size) == IR_OK);
         CHECK(memcmp(actual, expected, size) == 0);
     }
     ir_plan_destroy(plan);
+    free(scratch);
     free(actual);
     free(expected);
     return stats;
@@ -127,6 +129,13 @@ static void validation(void)
     CHECK(strcmp(reference, "ABCDEFG") == 0);
     CHECK(ir_reference_execute(reference, sizeof(reference), mixed, COUNT(mixed)) == IR_OK);
     CHECK(strcmp(reference, "CDABEEF") == 0);
+
+    char scratch[sizeof(reference)];
+    memcpy(reference, "ABCDEFG", sizeof(reference));
+    CHECK(ir_reference_execute_with_scratch(reference, sizeof(reference), mixed, COUNT(mixed),
+                                            scratch, sizeof(scratch) - 1) == IR_INVALID);
+    CHECK(strcmp(reference, "ABCDEFG") == 0);
+    CHECK(ir_reference_execute_with_scratch(NULL, 0, NULL, 0, NULL, 0) == IR_OK);
 }
 
 static void plan_without_payload(void)

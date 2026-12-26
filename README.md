@@ -75,7 +75,11 @@ Frees a plan returned by `ir_plan_build`. Passing `NULL` is safe.
 
 ### `ir_reference_execute(buffer, buffer_size, moves, count)`
 
-Applies the same move records in place using a full-buffer snapshot. Keep the move array outside the payload buffer. An error leaves the buffer unchanged.
+Applies the same move records in place using a full-buffer snapshot allocated for the call. Keep the move array outside the payload buffer. An error leaves the buffer unchanged.
+
+### `ir_reference_execute_with_scratch(buffer, buffer_size, moves, count, scratch, scratch_size)`
+
+Uses caller-owned storage for the same snapshot operation. When there are nonidentity moves, pass at least `buffer_size` bytes of scratch. Keep the scratch, payload buffer, and move array in disjoint storage. The scratch can be reused across calls.
 
 The functions that return `ir_status` report `IR_OK` on success, `IR_INVALID` for invalid arguments or ranges, and `IR_NOMEM` when an allocation fails.
 
@@ -99,7 +103,9 @@ These bounds apply to `ir_plan_build`. The regression tests exercise it on two d
 
 ## Benchmarks
 
-**Full snapshot** is the [reference implementation](relocate_reference.c). It allocates a temporary buffer the size of the entire input buffer, including gaps and untouched bytes. It makes two sets of copies in order. First it copies the entire input into the snapshot, then it copies each required source range from the snapshot to its destination in the original buffer. **Full snapshot (ms)** measures preparation and execution together in one call. It includes range validation, temporary allocation, both sets of copies, and freeing the temporary buffer.
+**Full snapshot** is the [reference implementation](relocate_reference.c). It copies the entire input buffer, including gaps and untouched bytes, into a temporary snapshot. It then copies each required source range from the snapshot to its destination in the original buffer.
+
+The benchmark allocates and initializes the temporary buffer **before timing**, reuses it for all eight runs, and frees it **after timing**. **Full snapshot (ms)** covers range validation and both sets of copies.
 
 ```sh
 make bench
@@ -115,15 +121,15 @@ Measured on December 26, 2026, on Linux with an AMD Ryzen 9 7950X and GCC 15.2 a
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Four-byte cycle (Section 2.1) | 4 | 1 | 0 | 2 | <0.001 | <0.001 | 8 |
 | Five/two exchange (Section 4.4) | 7 | 1 | 0 | 1 | <0.001 | <0.001 | 14 |
-| Two open paths (Figure 7) | 5 | 12 | 0 | 1 | <0.001 | <0.001 | 16 |
-| Mixed open/closed (Appendix A) | 16 | 10 | 0 | 3 | <0.001 | <0.001 | 44 |
-| Single shift | 67,108,864 | 1 | 0 | <1 | 2.23 | 45.61 | 134,217,729 |
-| Two shifts | 67,108,864 | 12 | 0 | 4 | 2.46 | 41.86 | 134,217,730 |
-| Reverse waves | 50,331,648 | 14 | 7 | 20 | 2.58 | 34.88 | 117,440,512 |
-| Long open path | 25,165,824 | 10 | 0 | 4 | 0.669 | 4.52 | 50,397,184 |
-| Equal swap | 33,554,432 | 4 | 0 | 3 | 1.06 | 17.72 | 67,108,864 |
-| Skew swap | 16,777,217 | 1 | 0 | 2 | 0.276 | 1.37 | 33,554,434 |
-| Coprime rotation | 4,194,303 | 1 | 0 | 1 | 0.140 | 0.155 | 8,388,606 |
+| Two open paths (Figure 7) | 5 | 12 | 0 | 2 | <0.001 | <0.001 | 16 |
+| Mixed open/closed (Appendix A) | 16 | 10 | 0 | 4 | <0.001 | <0.001 | 44 |
+| Single shift | 67,108,864 | 1 | 0 | 1 | 2.20 | 18.48 | 134,217,729 |
+| Two shifts | 67,108,864 | 12 | 0 | 4 | 2.31 | 13.63 | 134,217,730 |
+| Reverse waves | 50,331,648 | 14 | 7 | 18 | 3.30 | 7.65 | 117,440,512 |
+| Long open path | 25,165,824 | 10 | 0 | 5 | 0.763 | 2.26 | 50,397,184 |
+| Equal swap | 33,554,432 | 4 | 0 | 3 | 1.12 | 3.37 | 67,108,864 |
+| Skew swap | 16,777,217 | 1 | 0 | 2 | 0.262 | 1.02 | 33,554,434 |
+| Coprime rotation | 4,194,303 | 1 | 0 | 1 | 0.140 | 0.152 | 8,388,606 |
 
 ### Paper layouts
 
@@ -142,25 +148,25 @@ The timings below come from a separate run on the same system. The record counts
 
 | Paper layout | Input moves | Bytes moved | Plan records | Waves | Plan (µs) | Execute (ms) | Full snapshot (ms) | Snapshot copy bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Equal swap | 2 | 33,554,432 | 4 | 0 | 2 | 1.59 | 17.95 | 67,108,864 |
-| Skew swap | 2 | 16,777,217 | 1 | 0 | 2 | 0.222 | 2.49 | 33,554,434 |
-| Near-equal swap | 2 | 33,554,433 | 1 | 0 | 1 | 1.10 | 17.63 | 67,108,866 |
-| Fibonacci swap | 2 | 24,157,817 | 72 | 0 | 5 | 325.73 | 3.67 | 48,315,634 |
-| Three blocks | 3 | 30,758,254 | 30 | 0 | 5 | 248.38 | 4.72 | 61,516,508 |
-| Random 16 | 16 | 9,208,482 | 714 | 0 | 21 | 90.37 | 0.397 | 18,416,964 |
-| Random 64 | 64 | 31,741,994 | 3,160 | 0 | 72 | 494.61 | 4.77 | 63,483,988 |
-| Random 256 | 256 | 136,365,657 | 13,074 | 0 | 306 | 5,198.35 | 76.33 | 272,731,314 |
-| Random 1024 | 1,024 | 555,226,614 | 52,000 | 0 | 1,251 | 24,902.63 | 322.01 | 1,110,453,228 |
-| Gaps 64 | 64 | 36,601,945 | 9,033 | 496 | 486 | 2.02 | 19.41 | 73,712,896 |
-| Capture-254 | 254 | 4,023,140,352 | 3,132 | 74 | 573 | 319.66 | 8,003.99 | 20,267,289,088 |
-| Capture-261 | 261 | 4,027,624,448 | 2,326 | 59 | 553 | 318.35 | 7,984.67 | 20,273,340,928 |
-| Capture-109 | 109 | 4,072,341,504 | 1,823 | 142 | 318 | 318.77 | 7,953.98 | 20,315,149,552 |
-| Locality equal swap | 2 | 65,536 | 4 | 0 | 4 | 0.002 | 0.003 | 131,072 |
+| Equal swap | 2 | 33,554,432 | 4 | 0 | 2 | 1.10 | 3.65 | 67,108,864 |
+| Skew swap | 2 | 16,777,217 | 1 | 0 | 1 | 0.264 | 1.05 | 33,554,434 |
+| Near-equal swap | 2 | 33,554,433 | 1 | 0 | 2 | 1.06 | 2.97 | 67,108,866 |
+| Fibonacci swap | 2 | 24,157,817 | 72 | 0 | 14 | 326.61 | 2.17 | 48,315,634 |
+| Three blocks | 3 | 30,758,254 | 30 | 0 | 5 | 240.98 | 2.68 | 61,516,508 |
+| Random 16 | 16 | 9,208,482 | 714 | 0 | 43 | 88.49 | 0.367 | 18,416,964 |
+| Random 64 | 64 | 31,741,994 | 3,160 | 0 | 88 | 490.03 | 2.91 | 63,483,988 |
+| Random 256 | 256 | 136,365,657 | 13,074 | 0 | 298 | 5,174.35 | 18.57 | 272,731,314 |
+| Random 1024 | 1,024 | 555,226,614 | 52,000 | 0 | 1,252 | 25,030.20 | 76.78 | 1,110,453,228 |
+| Gaps 64 | 64 | 36,601,945 | 9,033 | 496 | 491 | 2.01 | 3.62 | 73,712,896 |
+| Capture-254 | 254 | 4,023,140,352 | 3,132 | 74 | 567 | 312.71 | 1,275.73 | 20,267,289,088 |
+| Capture-261 | 261 | 4,027,624,448 | 2,326 | 59 | 562 | 319.14 | 1,276.54 | 20,273,340,928 |
+| Capture-109 | 109 | 4,072,341,504 | 1,823 | 142 | 323 | 317.88 | 1,228.05 | 20,315,149,552 |
+| Locality equal swap | 2 | 65,536 | 4 | 0 | 4 | 0.002 | 0.002 | 131,072 |
 | Locality coprime swap | 2 | 65,536 | 1 | 0 | 1 | 0.002 | 0.002 | 131,072 |
-| Locality random 16 | 16 | 65,536 | 442 | 0 | 13 | 0.414 | 0.002 | 131,072 |
-| Locality random 256 | 256 | 65,536 | 4,924 | 0 | 130 | 1.04 | 0.028 | 131,072 |
-| Locality random 1024 | 1,024 | 65,536 | 15,168 | 0 | 438 | 1.04 | 0.446 | 131,072 |
-| Locality random units | 65,536 | 65,536 | 131,072 | 0 | 18,005 | 1.30 | 4,374.70 | 131,072 |
-| Appendix A long shift | 1 | 4,294,967,296 | 1 | 0 | 1 | 190.45 | 2,868.70 | 8,589,934,848 |
+| Locality random 16 | 16 | 65,536 | 442 | 0 | 13 | 0.412 | 0.002 | 131,072 |
+| Locality random 256 | 256 | 65,536 | 4,924 | 0 | 138 | 1.02 | 0.029 | 131,072 |
+| Locality random 1024 | 1,024 | 65,536 | 15,168 | 0 | 447 | 1.02 | 0.464 | 131,072 |
+| Locality random units | 65,536 | 65,536 | 131,072 | 0 | 21,816 | 1.29 | 4,343.98 | 131,072 |
+| Appendix A long shift | 1 | 4,294,967,296 | 1 | 0 | 1 | 188.47 | 931.61 | 8,589,934,848 |
 
 The serial in-place executor takes longer on layouts like Fibonacci swap and Random 1024, where narrow closed cycles lead to fine-grained copies. For Locality random units, pairwise validation of the 65,536 input moves dominates the full-snapshot time.
