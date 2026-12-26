@@ -2,6 +2,8 @@
 
 Move several byte ranges in one buffer, even when a destination overlaps another source. Each move reads the original bytes. Positions outside the destinations keep their values. Build the plan once and reuse it on buffers with the same layout.
 
+[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Errors](#errors) · [Plan statistics](#plan-statistics) · [Benchmarks](#single-thread-benchmarks)
+
 ## Quick start
 
 ```sh
@@ -37,52 +39,149 @@ c++ -std=c++17 -O2 main.cpp planner.cpp mapping.cpp plan.cpp compiler.cpp blocki
 
 The serial implementation uses only the C++ standard library. You can omit the example, tests, benchmarks, scripts and Makefile. To use OpenMP with GCC, add `-fopenmp` when compiling **all** translation units and linking.
 
-- Keep every range inside the buffer and use positive lengths. Sources must be pairwise disjoint. Destinations must also be pairwise disjoint. Overlap between the two families is allowed.
-- The constructor checks the layout and owns the compiled plan. The move list may go out of scope. Execution modifies the supplied buffer in place.
-- Use byte buffers or data safe to copy as bytes. The executor does not invoke C++ move constructors, adjust pointers or manage object lifetimes.
+Use byte buffers or data safe to copy as bytes. The executor does not invoke C++ move constructors, adjust pointers or manage object lifetimes.
 
-## Choosing a scratch budget
+## API
 
-Given a buffer of `n` bytes and a `std::vector<relocation::Move> moves`, choose one of these plans.
+Include [relocation.hpp](relocation.hpp). All public types are in `namespace relocation`. All offsets, lengths and capacities are in **bytes**. To use the API, describe the moves, build one plan, then call `execute` on each buffer with that layout.
+
+### Move
 
 ```cpp
-const relocation::Plan cycle(n, moves);
-const relocation::Plan snapshot(n, moves, 4096);
-const relocation::Plan reuse(n, moves, 4096, {4194304, 262144, 32768});
+Move(size_t from, size_t to, size_t length);
 ```
 
-| Policy | How it uses scratch | When to try it |
+`Move{from, to, length}` copies the original bytes in `[from, from + length)` to `[to, to + length)`. The order of requests does not affect the required result. Every byte outside the destination ranges keeps its value.
+
+- Length must be positive and both ranges must fit the declared buffer. Adjacent ranges, gaps and an empty list are valid.
+- Sources must be pairwise disjoint. Destinations must also be pairwise disjoint. A source may overlap any destination, including its own. For example, `{{0, 1, 3}}` shifts three bytes right. `{{0, 2, 1}, {0, 3, 1}}` is invalid because it reads the same source twice.
+- `source()`, `destination()` and `length()` return the constructor arguments. `identity()` is true when `from == to`. The plan validates identity moves along with all others before omitting them.
+
+### Plan
+
+```cpp
+Plan(size_t bytes, const std::vector<Move>& moves,
+     size_t scratch = 0, std::vector<size_t> thresholds = {},
+     size_t unit = 1, Policy policy = Policy::FirstReturn,
+     bool blocking = true);
+```
+
+Construction validates the layout and compiles the copy order without accessing the data. The plan owns the compiled program. The move and threshold lists can go out of scope immediately. The plan releases its storage automatically on destruction.
+
+| Argument | Meaning |
+| --- | --- |
+| `bytes` | Size of the managed buffer, including gaps. Execution requires at least this many bytes. |
+| `moves` | Simultaneous copies as defined above. A changed layout requires a new plan. |
+| `scratch` | Maximum external scratch **per worker**. The planner rounds it down to a multiple of `unit`. No scratch pointer is needed during planning. |
+| `thresholds` | Intermediate limits for Reuse. Values must be aligned to `unit`, strictly decreasing and greater than the rounded budget. A zero effective budget ignores the list. |
+| `unit` | Positive granularity. Every offset and length must be a multiple of it. For example, with `unit = 4`, an offset of 12 still means byte 12. |
+| `policy` | `Policy::FirstReturn` uses interval reduction. On partial layouts, `Policy::PreferWaves` also tries copying backward from safe destinations. It keeps the original plan unless the bounded search covers every move. |
+| `blocking` | Allow the compiler to combine compatible narrow copies in a repeated body using the scratch budget. Set to `false` to disable this optimization. |
+
+Choose one of these constructors for a buffer of `n` bytes and a move list named `moves`.
+
+| Goal | Constructor | Behavior |
 | --- | --- | --- |
-| Cycle | Complete reduction and a private temporary | No external payload buffer |
-| Snapshot | Save the surviving starts together and replay paths backward | Write each moved destination once |
-| Reuse | Process slices with the same slot and carry residual moves to later stages | Permit extra writes to reduce the number of small copies |
+| No external scratch | `Plan(n, moves)` | Cycle uses a private temporary. |
+| Write each moved destination once | `Plan(n, moves, 4096)` | Snapshot can use up to 4 KiB to widen transfers. |
+| Reduce small transfers when extra writes are acceptable | `Plan(n, moves, 4096, {4194304, 262144, 32768})` | Reuse processes successive stages with the same 4 KiB slot. |
 
-Use Reuse on closed layouts where the source and destination unions agree. Partial layouts skip the intermediate stages. Thresholds must decrease and exceed the slot capacity. The optional fifth argument is the unit size in bytes, default 1. Align offsets, lengths and thresholds to this unit. Capacity rounds down to whole units. The optional sixth argument selects the partial-layout policy. The seventh controls loop blocking.
+Reuse applies when sources and destinations cover the same set of bytes. Otherwise the layout is partial and the planner skips the intermediate stages. The default constructor arguments are enough for the partial layout in the quick start.
+
+### Plan::execute
 
 ```cpp
-#ifdef _OPENMP
-std::vector<unsigned char> slots(4 * 4096);
-reuse.executeParallel(data, n, slots.data(), slots.size(), 4096, 4);
-#else
-std::vector<unsigned char> scratch(4096);
-reuse.execute(data, n, scratch.data(), scratch.size());
-#endif
+void execute(void* data, size_t bytes,
+             void* scratch = nullptr, size_t available = 0) const;
 ```
 
-Keep scratch separate from the payload and provide at least `peakScratch()` bytes per worker. A zero peak permits omitting scratch in serial calls. Invalid layouts or insufficient capacity raise `std::invalid_argument`. Compile every translation unit with the same OpenMP setting.
+Runs on the calling thread. Pass a writable buffer and its actual size. The result uses the contents at the start of **this call**. Replaying a plan on the same buffer applies the moves again. The plan retains neither pointer.
+
+`peakScratch()` returns the required slot size after compilation. Pass a separate writable region of at least that size and its capacity in `available`. Its initial contents do not matter. When the peak is zero, omit both scratch arguments. The caller must ensure that the buffers are valid and disjoint.
+
+### Plan::executeParallel
+
+```cpp
+void executeParallel(void* data, size_t bytes, void* scratch,
+                     size_t available, size_t slotBytes, int workers) const;
+```
+
+Available when compiled with OpenMP. The result is the same as for `execute`. Set `workers >= 1`, `slotBytes >= peakScratch()` and `available >= workers * slotBytes`. The executor divides one contiguous scratch buffer into private slots. With zero-sized slots, pass `nullptr, 0, 0` for the three scratch arguments. Only independent work runs concurrently. A single worker or a plan without independent groups uses serial execution.
+
+### Example with caller-owned scratch
+
+This complete example exchanges two adjacent 16 KiB ranges. The planner may use up to 4 KiB per worker. The caller allocates exactly the amount reported by the plan. Compile with the command in [Use in your project](#use-in-your-project), adding `-fopenmp` for the parallel version.
+
+```cpp
+#include "relocation.hpp"
+#include <cstddef>
+#include <string>
+#include <vector>
+
+int main() {
+    constexpr std::size_t half = 16 * 1024;
+    const std::string a(half, 'A'), b(half, 'B');
+    std::string data = a + b;
+    const relocation::Plan plan(data.size(), {{0, half, half}, {half, 0, half}}, 4096);
+    const auto slot = plan.peakScratch();
+#ifdef _OPENMP
+    constexpr int workers = 4;
+    std::vector<unsigned char> scratch(workers * slot);
+    plan.executeParallel(data.data(), data.size(), scratch.data(),
+                         scratch.size(), slot, workers);
+#else
+    std::vector<unsigned char> scratch(slot);
+    plan.execute(data.data(), data.size(), scratch.data(), scratch.size());
+#endif
+    return data == b + a ? 0 : 1;
+}
+```
+
+### Errors
+
+Both execution methods return `void`. A successful call has completed all moves. Argument checks below run before the first write. The API cannot verify actual allocation sizes or detect overlapping scratch and data buffers.
+
+| Exception | Cause |
+| --- | --- |
+| `std::invalid_argument` during construction | Invalid bounds, overlapping ranges within either family, invalid unit, misalignment or invalid thresholds. |
+| `std::invalid_argument` during execution | Missing required pointer, short data buffer, insufficient scratch, invalid slot size or nonpositive worker count. The payload is unchanged. |
+| `std::overflow_error` | A checked schedule counter exceeds the range of `size_t` during planning. |
+| `std::bad_alloc` | Allocation of plan metadata or execution workspace failed. A zero scratch budget still allows internal allocations. |
+
+### Plan statistics
+
+All queries below are available immediately after construction. They describe one execution without reading or modifying any payload. Counts and byte sizes return `size_t`. Both write amplification (WA) ratios return `double` and yield NaN when `movedBytes() == 0`.
+
+| Method | Result |
+| --- | --- |
+| `movedBytes()` | Sum of nonidentity lengths. This is the denominator for both WA ratios. |
+| `peakScratch()` | Required external bytes per worker, excluding metadata, interpreter stack and private word. |
+| `finalSnapshot()` | Bytes saved together at the terminal checkpoint. |
+| `managedWrites()`, `scratchWrites()` | Cumulative bytes written to the payload and to external scratch, respectively. Slot reuse can make scratch writes much larger than peak storage. |
+| `managedWA()`, `inclusiveWA()` | Managed writes alone, or managed plus external scratch writes, divided by moved bytes. Both exclude private-word saves. |
+| `transfers()`, `copyBytes()` | Number of dynamic copies and sum of their widths, including private saves. |
+| `managedCalls()`, `scratchSaves()`, `privateSaves()` | Dynamic copies by destination. Their sum equals `transfers()`. |
+| `records()`, `stages()`, `waves()` | Planning records across stages, reductions performed and reverse frontiers committed. |
+| `cycleGroups()`, `activePaths()`, `managedRanges()` | Emitted cycle groups, terminal open paths and logical managed ranges before compiler optimizations. |
+
+<details>
+<summary>Inspecting the compiled program</summary>
+
+`instructions()` and `entries()` return const references to the plan's vectors of `Instruction` and `size_t`. Keep the plan alive while using them. Each entry is a root index into the instruction vector. Children precede parents. A shared child may execute many times, so `instructions().size()` measures storage and `transfers()` measures dynamic calls.
+
+| `op()` | Operands |
+| --- | --- |
+| `Op::Copy` | Read from `from()` at `source()` and write to `to()` at `destination()`. Spaces are `Space::Data`, `Space::Scratch` and `Space::Word`. A zero `width()` inherits the enclosing width. |
+| `Op::Sequence` | Execute child `first()` followed by `second()`. |
+| `Op::Repeat` | Invoke `first()` for each index from zero through `count() - 1`. Add `offset(i)` to the current data base only. A nonzero `width()` binds the child width. |
+
+</details>
 
 ## Execution and planning costs
 
 The planner represents paths by concatenation and repetition. A loop calls its body with a shifted data pointer and the same scratch pointer. An instruction stored once may execute millions of times. For R intervals of maximum length L in units, the basic plan has P = O(R² log(1 + L)) records and takes O(R log(1 + R) + P) time to construct. Reuse can invoke the planner at several stages.
 
-| Counter | Interpretation |
-| --- | --- |
-| `transfers()` | Dynamic contiguous copies, including private saves |
-| `managedWA()` | Managed bytes written divided by moved bytes |
-| `inclusiveWA()` | Managed and external scratch bytes written divided by moved bytes |
-| `peakScratch()` | Largest required external payload slot in bytes |
-
-WA excludes private-word saves. Both ratios are undefined for zero moved volume. Plan storage, interpreter stacks and worker temporaries are separate from payload scratch. Logical bytes written do not measure cache misses or DRAM traffic.
+Logical bytes written do not measure cache misses or DRAM traffic.
 
 ## Source guide and tests
 
