@@ -131,7 +131,7 @@ The [measurement procedure](bench/README.md#update-both-reports-on-linux) regene
 The **standard** build uses library copy routines. The **shared loop** build uses the same overlap-safe byte loop for all methods. Compare methods within one build and suite. After one warm-up per method, execution order rotates over 12 measured rounds. The separate exchange check uses 42 rounds so that each method occupies each position 14 times. All output bytes are checked outside the timed region.
 
 <!-- research:start -->
-2026-12-26 · AMD Ryzen 9 7950X 16-Core Processor · logical CPU 2 · Linux 7.0.0-56-generic · g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 · glibc 2.43 · C++17 `-O3`
+2026-12-26 · AMD Ryzen 9 7950X 16-Core Processor · Linux 7.0.0-56-generic · g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 · glibc 2.43 · C++17 `-O3`
 
 ### Planning policies, standard
 

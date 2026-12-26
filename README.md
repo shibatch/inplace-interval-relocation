@@ -180,7 +180,7 @@ The Random layouts shuffle the stated number of consecutive blocks, each 32 KiB 
 For each layout we discard one warm-up per method and measure ten rounds on the same input. Each method goes first five times. **Speedup** is Direct time divided by Fast time in the same round. Values above 1× favor Fast. **Fast wins** counts rounds in which Fast took less time. Times and speedups are reported as **median (minimum–maximum)**.
 
 <!-- direct:start -->
-2026-12-26 · AMD Ryzen 9 7950X 16-Core Processor · logical CPU 2 · Linux 7.0.0-56-generic · g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 · glibc 2.43 · C++17 `-O3`
+2026-12-26 · AMD Ryzen 9 7950X 16-Core Processor · Linux 7.0.0-56-generic · g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 · glibc 2.43 · C++17 `-O3`
 
 | Layout | Direct (ms) | Fast (ms) | Speedup | Fast wins |
 |---|---:|---:|---:|---:|
