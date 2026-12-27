@@ -84,6 +84,45 @@ The right shift moves 64 MiB within one buffer by 16 B. Copy snapshots the full 
 
 Changing upload order removed Auto's advantage on the shift and reversed it on Skew swap. The GPU timestamps show the same effect. This is consistent with Auto benefiting from recently uploaded data in cache. The extra upload does not guarantee a cache flush, and we did not measure hardware cache counters.
 
+### Upload order at 4 GiB
+
+We repeated the upload-order test on the same RTX 5060 Ti with 4 GiB of data (4,294,967,296 bytes). Equal swap exchanges two 2 GiB halves. Skew swap exchanges a 4 GiB block with the 4 B word immediately after it. The shift moves 4 GiB right by 16 B. Copy and Full snapshot the entire extent, including the extra 4 B or 16 B where applicable. Auto has a 1 MiB scratch budget.
+
+The two uploads are the input and an independent 128 MiB buffer. **Input last** restores the input immediately before timing. **Input first** uploads the independent buffer after restoring the input. Each result is the median of six timed trials in ms per order and method after one warm-up per method. All 117 runs passed the byte and guard checks. Plan includes command recording. Exec runs from submission to fence completion.
+
+| Layout | Method | Plan, input last | Plan, input first | Exec, input last | Exec, input first | GPU, input last | GPU, input first |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Equal swap | Auto | 0.421 | 0.412 | 23.043 | 23.108 | 22.920 | 23.052 |
+| Equal swap | Copy | 0.231 | 0.231 | 62.874 | 62.854 | 62.757 | 62.757 |
+| Equal swap | Full | 0.233 | 0.235 | 84.789 | 84.698 | 84.550 | 84.587 |
+| Skew swap | Auto | 0.259 | 0.260 | 22.549 | 22.791 | 22.497 | 22.570 |
+| Skew swap | Copy | 0.236 | 0.236 | 63.035 | 62.958 | 62.936 | 62.867 |
+| Skew swap | Full | 0.240 | 0.237 | 126.053 | 125.945 | 125.978 | 125.847 |
+| Right shift 16 B | Auto | 0.237 | 0.238 | 22.318 | 22.395 | 22.272 | 22.346 |
+| Right shift 16 B | Copy | 0.227 | 0.229 | 62.900 | 62.930 | 62.799 | 62.820 |
+| Right shift 16 B | Full | 0.231 | 0.236 | 125.924 | 125.832 | 125.667 | 125.711 |
+
+Skew swap Auto uses four native copy commands transferring 1,572,868 bytes including scratch traffic. Two compute dispatches save tile boundaries and move the remaining 4,294,180,864 bytes in place. The shift uses two compute dispatches. Equal swap uses the DAG shader. Copy uses one native copy command on each of these layouts.
+
+Changing upload order increased Auto Exec by 1.1% for Skew swap and 0.3% for the shift. The much larger relative changes seen at 64 MiB did not persist at 4 GiB. These measurements do not establish a cache hit rate.
+
+#### A single copy region at the 4 GiB boundary
+
+The 63 ms Copy results above depend on the size of a single region. In a separate test on NVIDIA 595.112.07, we kept one `vkCmdCopyBuffer` command and varied its region list. Both offsets were 128 B. We initialized the source once per size, took six timed samples after a warm-up per configuration and checked the full result after each group. All times are medians in ms.
+
+| Total bytes | Regions | Exec | GPU |
+| --- | --- | --- | --- |
+| 4,000,000,000 | One | 20.570 | 20.432 |
+| 4,294,967,280 (4 GiB − 16 B) | One | 22.126 | 22.009 |
+| 4,294,967,296 (4 GiB) | One | 62.733 | 62.610 |
+| 4,294,967,296 | 2 × 2 GiB | 21.942 | 21.877 |
+| 4,294,967,296 | 4 × 1 GiB | 21.976 | 21.883 |
+| 4,294,967,296 | 8 × 512 MiB | 22.008 | 21.884 |
+| 4,294,967,312 (4 GiB + 16 B) | One | 62.756 | 62.630 |
+| 4,294,967,312 | 4 × 1 GiB + 16 B | 22.002 | 21.864 |
+
+The jump from 22.126 to 62.733 ms occurred over just 16 additional bytes. Splitting the region restored throughput with the same command count. The large gap between Auto and Copy above therefore depends on the baseline encoding. This test does not identify the internal driver mechanism. The split into smaller regions was confined to this experiment.
+
 ### Splitting the copy tail
 
 On the RTX 5060 Ti (NVIDIA 595.112.07), we held both offsets at 128 B and varied the total length. For each length we compared one region with two ways of separating the final 4, 8 or 12 bytes from a multiple-of-16 prefix. **Regions** submits both regions in one `vkCmdCopyBuffer`. **Commands** records two calls in the same submission. Neither needs a barrier between the disjoint pieces. Both keep a single region when the length is divisible by 16.
