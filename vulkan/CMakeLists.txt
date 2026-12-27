@@ -15,6 +15,14 @@ foreach(shader IN LISTS shaders)
   list(APPEND compiled_shaders "${output}")
 endforeach()
 
+set(shared_shader "${CMAKE_CURRENT_BINARY_DIR}/relocation_shared.inc")
+add_custom_command(OUTPUT "${shared_shader}"
+  COMMAND "${GLSLC}" --target-env=vulkan1.2 -O -mfmt=c -DSHARED_DAG
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/relocation_compressed.comp" -o "${shared_shader}"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/relocation_compressed.comp"
+  VERBATIM)
+list(APPEND compiled_shaders "${shared_shader}")
+
 add_library(relocation_vulkan STATIC
   ranges.cpp compressed_relocation.cpp compressed_relocation_program.cpp
   device.cpp record.cpp ${compiled_shaders})

@@ -65,6 +65,21 @@ void trial(Device &gpu, std::span<const Move> moves, std::span<const std::uint64
   gpu.execute(batch);
   fixture.verify();
   scratch.verify(counts.peak_scratch);
+
+  // Exercise multiple segments per lane as well as partially filled groups.
+  const auto cap = plan.writes > 4096 ? 0u : 32u;
+  const auto shared = gpu.shared_schedule(plan, cap);
+  const auto maximum = cap ? cap : gpu.info().shared_bytes;
+  require(shared.shared_words == std::min<std::uint64_t>(shared.longest, maximum / 4),
+          "shared DAG capacity mismatch");
+  fixture.restore();
+  auto work = gpu.record(plan, shared, fixture.backings());
+  const auto &traffic = work.counts();
+  require(traffic.managed_bytes == plan.writes * 4 && !traffic.scratch_writes &&
+              !traffic.peak_scratch && traffic.dispatches == (plan.writes != 0),
+          "shared DAG must use unit WA with zero external scratch");
+  gpu.execute(work);
+  fixture.verify();
 }
 
 std::vector<Move> swap(std::uint64_t left, std::uint64_t right) {

@@ -21,6 +21,9 @@ inline constexpr auto producer_stages =
 constexpr std::uint32_t dag_spv[] =
 #include "relocation_compressed.inc"
 ;
+constexpr std::uint32_t shared_spv[] =
+#include "relocation_shared.inc"
+;
 constexpr std::uint32_t move_spv[] =
 #include "relocation_memmove.inc"
 ;
@@ -101,7 +104,7 @@ Device::Device(std::uint32_t index) : instance_(instance()) {
     if (memory.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal)
       heap = std::max(heap, memory.memoryHeaps[i].size);
   info_ = {base.deviceName.data(), driver.driverName.data(), driver.driverInfo.data(),
-           base.vendorID, base.apiVersion, q->timestampValidBits, heap, limits.timestampPeriod};
+           base.vendorID, base.apiVersion, q->timestampValidBits, heap, limits.timestampPeriod, limits.maxComputeSharedMemorySize};
 }
 
 Buffer Device::allocate(vk::DeviceSize bytes, bool host) {
@@ -282,12 +285,27 @@ std::optional<double> Device::execute(Batch &batch) {
   return ((values[1] - values[0]) & mask) * info_.timestamp_period / 1e6;
 }
 
-const Device::Pipeline &Device::pipeline(Shader shader) {
-  auto &cached = pipelines_[static_cast<std::size_t>(shader)];
+CompressedRelocationPartition Device::shared_schedule(const CompressedRelocation &plan,
+                                                       std::uint64_t cap_bytes) const {
+  if (plan.unit != 4 || cap_bytes % 4)
+    throw std::invalid_argument("shared DAG requires four-byte units and an aligned cap");
+  // The metadata describes whole paths. Each workgroup makes its own cuts.
+  auto result = plan.partition(UINT64_MAX);
+  const auto available = cap_bytes ? std::min<std::uint64_t>(cap_bytes, info_.shared_bytes)
+                                   : info_.shared_bytes;
+  result.shared_words = std::min<std::uint64_t>(available / 4, result.longest);
+  result.lowering_reason = "shared_boundaries";
+  return result;
+}
+
+const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t shared_words) {
+  const bool shared = shader == Shader::shared;
+  auto &cached = shared ? shared_pipelines_[shared_words] : pipelines_[static_cast<std::size_t>(shader)];
   if (cached.program)
     return cached;
   const bool dag = shader == Shader::dag || shader == Shader::direct;
   std::span<const std::uint32_t> code = dag ? std::span<const std::uint32_t>(dag_spv)
+      : shared ? std::span<const std::uint32_t>(shared_spv)
       : shader == Shader::move ? std::span<const std::uint32_t>(move_spv)
       : shader == Shader::chain ? std::span<const std::uint32_t>(chain_spv)
       : std::span<const std::uint32_t>(rotate_spv);
@@ -295,11 +313,11 @@ const Device::Pipeline &Device::pipeline(Shader shader) {
   const auto bytes = shader == Shader::chain ? 128u : shader == Shader::rotate ? 64u : 56u;
   const vk::PushConstantRange push(vk::ShaderStageFlagBits::eCompute, 0, bytes);
   cached.layout = device_->createPipelineLayoutUnique({{}, {}, push});
-  const std::uint32_t direct = shader == Shader::direct;
-  const vk::SpecializationMapEntry map(0, 0, sizeof(direct));
-  const vk::SpecializationInfo specialization(1, &map, sizeof(direct), &direct);
+  const std::uint32_t constant = shared ? shared_words : std::uint32_t(shader == Shader::direct);
+  const vk::SpecializationMapEntry map(shared ? 1 : 0, 0, sizeof(constant));
+  const vk::SpecializationInfo specialization(1, &map, sizeof(constant), &constant);
   const vk::PipelineShaderStageCreateInfo stage({}, vk::ShaderStageFlagBits::eCompute,
-                                               *module, "main", dag ? &specialization : nullptr);
+                                               *module, "main", (dag || shared) ? &specialization : nullptr);
   cached.program = device_->createComputePipelineUnique({}, {{}, stage, *cached.layout}).value;
   return cached;
 }

@@ -72,6 +72,7 @@ struct CompressedRelocationPartition {
   std::uint64_t peak_scratch_units() const noexcept {
     return std::max(scratch, program.peak + tile_peak);
   }
+  std::uint32_t shared_words = 0;
   bool closed_only = false;
   std::uint64_t limit = 1, scratch = 0, segments = 0, longest = 0, span = 0;
 };

@@ -66,6 +66,30 @@ The device must support Vulkan 1.2, buffer device address, `shaderInt64`, a comp
 
 The measurements compare the sample's cursor, automatic route and full-buffer snapshot. Full uses separate scratch large enough to copy all backings within the declared slice extents. The specialized Rotate route is limited to adjacent two-block exchanges. Forced Snapshot, Reuse and Wave profiles can select the cursor when their eligibility conditions fail. Read the recorded route and reason to distinguish those runs.
 
+## Shared memory comparison
+
+Use the same compressed plan with an optional per-workgroup byte cap.
+
+```cpp
+const auto shared = gpu.shared_schedule(plan);  // Or gpu.shared_schedule(plan, 4096)
+auto work = gpu.record(plan, shared, backings);
+gpu.execute(work);
+```
+
+A zero or omitted cap uses the device limit. A positive cap must be word aligned. The shader specializes its boundary array to the smallest of the requested capacity, `maxComputeSharedMemorySize`, and four bytes per word of the longest real path or cycle. Read `shared.shared_words * 4` for the resulting allocation per workgroup. The device caches one pipeline per distinct array length.
+
+Each 128-lane workgroup takes a complete path or cycle, selects evenly spaced cuts by rank and saves the source at every cut before any stores. A workgroup barrier protects the saved values. Each lane then walks its assigned segments, using the saved first word and writing the final destination without reading it. A second barrier permits reuse of the shared array. A cycle spanning millions of words still occupies just one workgroup. Independent cycles and open paths can run on separate workgroups.
+
+The benchmark profile `shared:4096:1000` requests up to 4 KiB per workgroup at unit WA. For this profile the CSV field `grant_bytes` holds the requested shared cap, `shared_bytes_per_group` gives the specialized array size, and `peak_scratch` counts external bytes only. Shared accesses are excluded from WA. The automatic capacity setting uses available space up to the longest path and does not tune for speed.
+
+```sh
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
+  --device 0 --device 1 --suite shared --isolate-profiles --rounds 3 --output results/shared
+python3 vulkan/report.py results
+```
+
+The [shared memory results](../VULKAN_BENCHMARKS.md#shared-memory-dag) can be regenerated independently of the other suites.
+
 ## Reproduce the performance results
 
 The benchmark driver uses the CPU sample's deterministic fixture generator, multiplies every byte coordinate and length of its paper-scale synthetic cases by four, and adds aligned permutations, shifts, a single cycle, and a disjoint copy. Independent aligned/random cases use the listed fixed seeds. The captures read exact four-byte-aligned coordinates from the public reproduction archive, with sparse backing IDs compacted in ascending order. The harness allocates distinct backings per pool and adds untouched guards outside the slices. Allow about 9 GiB of host memory for the largest capture’s original and expected snapshots. Full on these captures also needs about 9 GiB of device memory for backings and scratch together.

@@ -94,12 +94,18 @@ def experiment(cases, suite):
             if name in ('Gaps 64', 'Disjoint copy', 'Right shift 4096 B'):
                 profiles.append(profile('waves'))
             yield name, moves, profiles
-    elif suite == 'controls':
+    elif suite in ('controls', 'shared'):
         words = 2**15
         cases = {**cases, 'Near-equal swap, small':
                  convert([(0, words + 1, words), (words, 0, words + 1)], 4)}
         for name in ('Equal swap', 'Near-equal swap', 'Near-equal swap, small',
                      'Coprime rotation', 'Three blocks', 'Gaps 64', 'Right shift 4096 B', 'Left shift 4096 B', 'Aligned 256 seed 512'):
+            if suite == 'shared':
+                if name in ('Near-equal swap', 'Near-equal swap, small', 'Coprime rotation',
+                            'Three blocks', 'Right shift 4096 B', 'Left shift 4096 B'):
+                    yield name, cases[name], [profile('dag', 4096, 2000)] + [
+                        profile('shared', cap, 1000) for cap in (512, 4096, 16384, 0)]
+                continue
             profiles = [profile('auto', cap, wa) for cap, wa in
                         ((0, 1000), (4096, 1000), (4096, 2000), (65536, 1250), (MIB, 2000))]
             yield name, cases[name], profiles
@@ -198,7 +204,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'controls', 'ablation'), default='main')
+    p.add_argument('--suite', choices=('main', 'controls', 'ablation', 'shared'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')

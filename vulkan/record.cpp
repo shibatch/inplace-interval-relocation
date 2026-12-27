@@ -166,8 +166,9 @@ public:
   void finish() { barrier(stages_, all_stages, access_, all_access); }
 
   template <class Args>
-  void dispatch(Device::Shader shader, const Args &args, Index x, std::uint32_t y = 1) {
-    const auto &pipeline = owner_.pipeline(shader);
+  void dispatch(Device::Shader shader, const Args &args, Index x, std::uint32_t y = 1,
+                std::uint32_t shared_words = 0) {
+    const auto &pipeline = owner_.pipeline(shader, shared_words);
     if (&pipeline != bound_) {
       cmd_.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline.program);
       bound_ = &pipeline;
@@ -253,7 +254,7 @@ public:
       workers += count;
       const auto offset = direct_addresses.size();
       Index direct_count = 0;
-      if (plan.uses_direct_cycle(group, p)) {
+      if (!p.shared_words && plan.uses_direct_cycle(group, p)) {
         direct_count = plan.nodes[group.root].edges;
         for (Index rank = 0; rank < direct_count; ++rank) {
           const auto edge = plan.edge_at(group.root, 0, rank);
@@ -315,6 +316,9 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
                      std::span<const Slice> backings, Slice scratch) {
   if (plan.unit != 4)
     throw std::invalid_argument("Vulkan requires four-byte transfer units");
+  if (p.shared_words && (p.shared_words > info_.shared_bytes / 4 || p.limit != UINT64_MAX ||
+                         p.scratch || p.ordered() || !p.waves.empty()))
+    throw std::invalid_argument("invalid shared DAG schedule");
   const auto peak = checked::multiply(p.peak_scratch_units(), plan.unit);
   if (scratch.size < peak || (peak && !scratch.buffer))
     throw std::invalid_argument("Vulkan scratch is smaller than the planned requirement");
@@ -424,7 +428,10 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
     if (p.segments) {
       bool direct_only = false;
       const auto args = encoder.dag_arguments(plan, p, backings, scratch_address, direct_only);
-      encoder.dag(args, direct_only, !ops.empty());
+      if (p.shared_words)
+        encoder.dispatch(Shader::shared, args, args.workers, 1, p.shared_words);
+      else
+        encoder.dag(args, direct_only, !ops.empty());
     }
     encoder.finish();
     if (!counts.movement_commands() || counts.movement_commands() > p.command_bound())

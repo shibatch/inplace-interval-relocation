@@ -15,7 +15,7 @@ using Clock = std::chrono::steady_clock;
 struct Profile {
   std::string name;
   Options options;
-  bool full = false, rotate = false;
+  bool full = false, rotate = false, shared = false;
   bool unavailable = false;
 };
 
@@ -39,7 +39,9 @@ Profile profile(std::string_view text) {
   p.options.write_denominator = 1000;
   if (p.options.scratch_bytes % 4 || p.options.write_numerator < 1000)
     throw std::invalid_argument("scratch must be word aligned and amplification at least 1.000");
-  if (p.name == "dag")
+  if (p.name == "shared")
+    p.shared = true;
+  else if (p.name == "dag")
     p.options.mode = Mode::dag;
   else if (p.name == "snapshot")
     p.options.mode = Mode::snapshot;
@@ -83,6 +85,8 @@ double ms(Clock::time_point start, Clock::time_point end) {
 }
 
 std::string_view actual(const CompressedRelocationPartition &p) {
+  if (p.shared_words)
+    return "shared";
   if (p.ordered())
     return p.program.stages > 1 ? "reuse" : "snapshot";
   if (!p.waves.empty())
@@ -95,7 +99,7 @@ void skip(const std::string &case_name, unsigned trial, const Profile &p,
   std::cout << csv(case_name) << ',' << csv(p.name) << ',' << trial << ",skipped,,"
             << csv(reason) << ',' << p.options.scratch_bytes << ','
             << p.options.write_numerator;
-  for (int field = 8; field < 32; ++field)
+  for (int field = 8; field < 33; ++field)
     std::cout << ',';
   std::cout << '\n' << std::flush;
 }
@@ -128,7 +132,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                "plan_ms,schedule_ms,record_ms,gpu_ms,total_ms,moved_bytes,managed_bytes,scratch_writes,"
                "managed_wa,total_wa,peak_scratch,logical_transfers,copy_commands,copy_regions,dispatches,"
                "barriers,movement_commands,dag_workers,metadata_bytes,chain_dispatches,"
-               "waves,ordered_calls,blocked_repeats,command_bound\n";
+               "waves,ordered_calls,blocked_repeats,command_bound,shared_bytes_per_group\n";
   const auto full = std::accumulate(extents.begin(), extents.end(), std::uint64_t{});
   for (unsigned trial = 0; trial <= rounds; ++trial) {
     for (std::size_t i = 0; i < profiles.size(); ++i) {
@@ -137,19 +141,22 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         continue;
       const auto &options = profile.options;
       const auto capacity = profile.full ? full : options.scratch_bytes;
-      if (capacity > gpu.info().device_heap_bytes || full > gpu.info().device_heap_bytes - capacity) {
+      if (!profile.shared && (capacity > gpu.info().device_heap_bytes ||
+                              full > gpu.info().device_heap_bytes - capacity)) {
         skip(name, trial, profile, "combined backing and scratch exceed the device-local heap");
         profile.unavailable = true;
         continue;
       }
       try {
-        Scratch scratch(gpu, capacity);
+        const auto external = profile.shared ? 0 : capacity;
+        Scratch scratch(gpu, external);
         fixture.restore();
         const auto start = Clock::now();
         const auto plan = profile.full || profile.rotate ? CompressedRelocation{} :
                          gpu.plan(moves, fixture.backings());
         const auto reduced = Clock::now();
         const auto selected = profile.full || profile.rotate ? CompressedRelocationPartition{} :
+                             profile.shared ? gpu.shared_schedule(plan, capacity) :
                              plan.choose_execution(options);
         const auto scheduled = Clock::now();
         // Guard restoration is outside the timed section. The initial begin
@@ -169,7 +176,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                       counts.managed_bytes == (plan.writes + selected.provisional) * 4,
                   "Vulkan benchmark counters disagree with the selected schedule");
         fixture.verify();
-        scratch.verify(capacity); // The focused tests also verify the unused portion inside the grant.
+        scratch.verify(external); // The focused tests also verify the unused portion inside the grant.
         const auto route = profile.full ? "full" : profile.rotate ? "rotate" : actual(selected);
         std::string_view reason = selected.program.rejection;
         if (reason.empty())
@@ -192,7 +199,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                   << counts.barriers << ',' << counts.movement_commands() << ',' << counts.dag_workers << ','
                   << counts.metadata_bytes << ',' << counts.chain_dispatches << ','
                   << selected.waves.size() << ',' << selected.program.calls << ',' << selected.program.blocks << ','
-                  << selected.command_bound() << '\n' << std::flush;
+                  << selected.command_bound() << ',' << 4 * selected.shared_words << '\n' << std::flush;
       } catch (const vk::OutOfDeviceMemoryError &err) {
         skip(name, trial, profile, err.what());
         profile.unavailable = true;

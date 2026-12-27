@@ -163,11 +163,81 @@ def upstream(path, main, devices):
                   'Traffic and command counts'), lines)
 
 
+def shared_results(folder):
+    rows = read_csv(folder / 'summary.csv')
+    caps = (512, 4096, 16384, 0)
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for row in rows:
+        key = row['device'], row['case']
+        profile = row['profile']
+        cap = int(row['grant_bytes'])
+        if row['status'] != 'ok' or row['warm_trials'] == '0':
+            continue
+        if profile == 'shared' and (row['scratch_writes'] != '0' or row['peak_scratch'] != '0'
+                                    or row['managed_bytes'] != row['moved_bytes']):
+            raise ValueError(f'Unexpected shared traffic for {key}')
+        groups.setdefault(key, {})[profile, cap] = row
+
+    blocks = []
+    for device in sorted({dev for dev, name in groups}):
+        summary, timings, traffic = [], [], []
+        for (dev, case), trials in groups.items():
+            if dev != device:
+                continue
+            baseline = trials.get(('dag', 4096))
+            shared = [trials.get(('shared', cap)) for cap in caps]
+            summary.append((case, *(metric(r, 'total') if r else '—' for r in shared),
+                            metric(baseline, 'total') if baseline else '—',
+                            baseline['total_wa'] if baseline else '—'))
+            for row in [*shared, baseline]:
+                if not row:
+                    continue
+                label = 'External' if row['profile'] == 'dag' else 'Shared'
+                grant = row['grant_bytes']
+                cap = integer(grant) if grant != '0' else 'Device'
+                timings.append((case, label, cap, row['warm_trials'],
+                                *(metric(row, part) for part in ('plan', 'schedule', 'record', 'gpu')),
+                                extents(row, 'gpu'), metric(row, 'total', 'first'),
+                                metric(row, 'total'), extents(row, 'total')))
+                # The shared shader strides over paths beyond the recorder's dispatch cap.
+                group_count = min(int(row['dag_workers']), 65535) if label == 'Shared' else 0
+                per_group = int(row['shared_bytes_per_group'])
+                traffic.append((case, label, cap, integer(per_group), integer(group_count) if group_count else '—',
+                                integer(group_count * per_group), *(integer(row[field]) for field in
+                                ('peak_scratch', 'managed_bytes',
+                                 'scratch_writes', 'dispatches')), row['total_wa']))
+        blocks.extend((f'### {names[device]}',
+                       table(('Layout', '512 B', '4 KiB', '16 KiB', 'Device limit',
+                              'External 4 KiB', 'External WA'), summary),
+                       details('Timing components and ranges (ms)',
+                               table(('Layout', 'DAG', 'Cap B', 'Repeats', 'Plan', 'Schedule',
+                                      'Record', 'GPU', 'GPU min–max', 'First total',
+                                      'Total', 'Total min–max'), timings)),
+                       details('Boundary storage and logical writes',
+                               table(('Layout', 'DAG', 'Cap B', 'Shared B/group', 'Shared groups',
+                                      'Sum B', 'Peak external B',
+                                      'Managed writes B', 'External writes B', 'Dispatches', 'WA'),
+                                     traffic))))
+    if (folder / 'errors.csv').exists():
+        errors = read_csv(folder / 'errors.csv')
+        blocks.append(table(('Device', 'Layout', 'Profile', 'Error'),
+                            ((names[r['device']], r['case'], r['profiles'], r['status'])
+                             for r in errors)))
+    return '\n\n'.join(blocks)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results', type=Path)
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
+    shared = args.results / 'shared'
+    if (shared / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'shared', shared_results(shared))
+        if not (args.results / 'main' / 'summary.csv').is_file():
+            return
     env = json.loads((args.results / 'main' / 'environment.json').read_text())
     datasets = {suite: read_csv(args.results / suite / 'summary.csv') for suite in SUITES}
     names = dict(line.split('\t', 1) for line in env['devices'])

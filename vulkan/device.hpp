@@ -6,6 +6,7 @@
 
 #include <array>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,6 +78,7 @@ struct DeviceInfo {
   std::uint32_t vendor = 0, api_version = 0, timestamp_bits = 0;
   std::uint64_t device_heap_bytes = 0;
   double timestamp_period = 0;
+  std::uint32_t shared_bytes = 0;
 };
 
 class Device {
@@ -92,6 +94,8 @@ public:
   void download(Slice, void *data);
   CompressedRelocation plan(std::span<const Move>, std::span<const Slice>) const;
 
+  CompressedRelocationPartition shared_schedule(const CompressedRelocation &,
+                                                 std::uint64_t cap_bytes = 0) const;
   Batch record(const CompressedRelocation &, const CompressedRelocationPartition &,
                std::span<const Slice> backings, Slice scratch = {});
   Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);
@@ -105,7 +109,7 @@ private:
     vk::UniquePipelineLayout layout;
     vk::UniquePipeline program;
   };
-  enum class Shader { dag, direct, move, chain, rotate };
+  enum class Shader { dag, direct, move, chain, rotate, shared };
   Buffer allocate(vk::DeviceSize, bool host);
   void validate(Slice slice) const;
   void validate_backings(std::span<const Slice>, Slice scratch = {}) const;
@@ -114,7 +118,7 @@ private:
   void submit(vk::CommandBuffer command, vk::Fence fence);
   Batch begin_batch();
   void end_batch(Batch &batch);
-  const Pipeline &pipeline(Shader);
+  const Pipeline &pipeline(Shader, std::uint32_t shared_words = 0);
 
   vk::UniqueInstance instance_;
   vk::PhysicalDevice physical_;
@@ -122,6 +126,7 @@ private:
   vk::Queue queue_;
   vk::UniqueCommandPool commands_;
   std::array<Pipeline, 5> pipelines_;
+  std::map<std::uint32_t, Pipeline> shared_pipelines_;
   Buffer staging_;
   std::uint32_t queue_family_ = 0, dispatch_limit_ = 0, dispatch_y_ = 0;
   std::uint64_t allocation_limit_ = 0;

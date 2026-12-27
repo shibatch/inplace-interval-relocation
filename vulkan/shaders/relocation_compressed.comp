@@ -188,7 +188,7 @@ void open_run(uint id, inout uint64_t k, out uint64_t start,
     }
 }
 
-void execute_segment(uint64_t worker) {
+Group lookup_group(inout uint64_t worker) {
     uint lo = 0u, hi = args.group_count;
     while (lo < hi) {
         uint mid = lo + (hi - lo) / 2u;
@@ -200,6 +200,67 @@ void execute_segment(uint64_t worker) {
     Group group = args.groups.data[lo];
     if (lo != 0u)
         worker -= args.groups.data[lo - 1u].end_worker;
+    return group;
+}
+
+// The last store of a segment never reads the next segment's source.
+void walk(uint root_id, uint64_t edges, uint64_t x, uint64_t rank,
+          uint64_t left, bool saved, uint value) {
+    Cursor cursor;
+    cursor.size = 0u;
+    cursor.end = 0u;
+    seek_edge(cursor, root_id, x, rank);
+    if (!saved)
+        value = Word(cursor.edge.x).value;
+    while (left > 1ul) {
+        uint old = Word(cursor.edge.y).value;
+        Word(cursor.edge.y).value = value;
+        value = old;
+        --left;
+        ++rank;
+        if (rank == edges)
+            rank = 0ul;
+        next_edge(cursor, root_id, x, rank);
+    }
+    Word(cursor.edge.y).value = value;
+}
+
+#ifdef SHARED_DAG
+layout(constant_id = 1) const uint capacity = 128u;
+shared uint heads[capacity];
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    for (uint64_t path = gl_WorkGroupID.x; path < args.workers; path += gl_NumWorkGroups.x) {
+        uint64_t worker = path;
+        Group group = lookup_group(worker);
+        uint root_id = uint(group.root);
+        Node root = args.nodes.data[root_id];
+        uint64_t x = worker % group.width;
+        uint64_t start = 0ul, length = root.edges;
+        if (root.virtuals != 0ul) {
+            uint64_t k = worker / group.width, preceding = 0ul;
+            open_run(root_id, k, start, length, preceding);
+        }
+        uint count = uint(min(length, uint64_t(capacity)));
+        for (uint i = lane; i < count; i += gl_WorkGroupSize.x) {
+            uint64_t rank = (start + i * length / count) % root.edges;
+            heads[i] = Word(edge_at(root_id, x, rank).x).value;
+        }
+        // Finish all backing reads before any lane overwrites a boundary.
+        groupMemoryBarrier();
+        barrier();
+        for (uint i = lane; i < count; i += gl_WorkGroupSize.x) {
+            uint64_t begin = i * length / count;
+            uint64_t size = (i + 1u) * length / count - begin;
+            walk(root_id, root.edges, x, (start + begin) % root.edges, size, true, heads[i]);
+        }
+        barrier(); // All lanes are done with heads before the next path.
+    }
+}
+#else
+void execute_segment(uint64_t worker) {
+    Group group = lookup_group(worker);
     uint64_t ordinal = worker / group.width;
     uint64_t x = worker % group.width;
     if (group.direct_count != 0ul) {
@@ -246,22 +307,7 @@ void execute_segment(uint64_t worker) {
         Word(edge.y).value = Word(paid ? scratch_address : edge.x).value;
         return;
     }
-    Cursor cursor;
-    cursor.size = 0u;
-    cursor.end = 0u;
-    seek_edge(cursor, root_id, x, rank);
-    uint value = Word(paid ? scratch_address : cursor.edge.x).value;
-    while (left > 1ul) {
-        uint old = Word(cursor.edge.y).value;
-        Word(cursor.edge.y).value = value;
-        value = old;
-        --left;
-        ++rank;
-        if (rank == root.edges)
-            rank = 0ul;
-        next_edge(cursor, root_id, x, rank);
-    }
-    Word(cursor.edge.y).value = value;
+    walk(root_id, root.edges, x, rank, left, paid, paid ? Word(scratch_address).value : 0u);
 }
 
 void main() {
@@ -269,3 +315,4 @@ void main() {
     for (uint64_t worker = gl_GlobalInvocationID.x; worker < args.workers; worker += step)
         execute_segment(worker);
 }
+#endif

@@ -2090,6 +2090,196 @@ Capture-109 uses 142 reverse waves. Fixing the ceiling at 128 rejects the wave s
 The 1.000 WA cap gives a closed cycle no writes for saving boundaries. For the large Near-equal swap, both the zero grant and the 4 KiB grant select a single cursor worker for 33,554,433 words. Some long serial dispatches ended with `VK_ERROR_DEVICE_LOST`. The scratch and WA controls list the affected profiles. Any completed observations for those profiles remain visible with their actual trial count. The smaller Near-equal swap verifies the same single-cycle geometry at both grants. The 4 KiB grant speeds up this input only when the WA cap allows scratch writes.
 
 
+## Shared memory DAG
+
+Each workgroup processes a whole cycle or open path at a time. The four shared columns show **median total milliseconds** for different per-workgroup capacity limits. Both tested devices allow 48 KiB. Each shared run has **WA 1.000000**, zero external scratch and one dispatch. Shared-memory reads and writes are excluded from WA. The external column uses a fresh direct DAG measurement with a 4 KiB external grant and WA cap 2.000. Expand the tables for actual storage, writes and GPU timestamps.
+
+The driver ran the same six fixtures in seeded profile order with a fresh process per profile. Each process recorded one first trial and three repeated trials. The first trial includes pipeline creation. Every trial checked destinations, holes and guards against the original backing snapshot. The earlier zero-grant results appear under [Scratch and WA controls](#scratch-and-wa-controls).
+
+**Storage scope.** With 512 B per workgroup, Near-equal swap and Coprime rotation each dispatch one group (512 B total), Three blocks dispatches two (1 KiB total), and each shift dispatches 1,024 (512 KiB summed across groups). At 4 KiB per group each shift sums to 4 MiB. The external DAG has a single 4 KiB grant for the whole operation. The tables report the declared shared array size times the group count as “Sum B”. Only concurrently resident workgroups need storage at the same time, and hardware can round the allocation. Peak physical shared memory was not measured.
+
+All 192 shared trials passed verification, including the large Near-equal swap and Three blocks cases that previously lost the device at unit WA. On the smaller Near-equal swap the earlier zero-grant single worker took 40.531 ms on the RTX. Shared execution with 512 B took 0.784 ms. For a single long cycle, the external DAG can spread work over multiple workgroups and was faster at the cost of additional writes. Both shift directions have many independent paths. Shared execution with 4 KiB beat the external DAG on both GPUs for these inputs.
+
+A larger array increases the number of segments beyond the 128 lanes available to process them. Each extra segment needs another lookup and save. Using the full 48 KiB was slower than 4 KiB on every measured layout on both devices. The device limit describes capacity, and the best measured cap varies with the layout.
+
+<!-- shared:start -->
+
+### NVIDIA GeForce RTX 5060 Ti
+
+| Layout | 512 B | 4 KiB | 16 KiB | Device limit | External 4 KiB | External WA |
+| --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | 265.767 | 270.510 | 464.545 | 710.299 | 54.539 | 1.000031 |
+| Near-equal swap, small | 0.784 | 0.828 | 1.245 | 1.858 | 0.483 | 1.015396 |
+| Coprime rotation | 43.231 | 36.135 | 56.957 | 87.418 | 7.882 | 1.000244 |
+| Three blocks | 255.596 | 250.207 | 261.001 | 349.484 | 53.833 | 1.000033 |
+| Right shift 4096 B | 5.276 | 5.197 | 5.938 | 8.962 | 7.818 | 1.000061 |
+| Left shift 4096 B | 5.239 | 5.145 | 5.783 | 8.916 | 6.578 | 1.000061 |
+
+<details>
+<summary>Timing components and ranges (ms)</summary>
+
+| Layout | DAG | Cap B | Repeats | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | Shared | 512 | 3 | 0.008 | 0.001 | 0.389 | 265.236 | 264.937–265.275 | 366.574 | 265.767 | 265.721–265.795 |
+| Near-equal swap | Shared | 4,096 | 3 | 0.007 | 0.000 | 0.396 | 269.479 | 268.373–269.978 | 371.653 | 270.510 | 268.848–270.868 |
+| Near-equal swap | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.384 | 464.033 | 462.983–464.041 | 566.178 | 464.545 | 463.763–464.849 |
+| Near-equal swap | Shared | Device | 3 | 0.008 | 0.001 | 0.394 | 709.794 | 709.664–709.991 | 809.044 | 710.299 | 710.169–710.520 |
+| Near-equal swap | External | 4,096 | 3 | 0.007 | 0.002 | 0.397 | 53.838 | 53.799–53.993 | 165.054 | 54.539 | 54.341–54.662 |
+| Near-equal swap, small | Shared | 512 | 3 | 0.002 | 0.000 | 0.296 | 0.427 | 0.427–0.439 | 101.654 | 0.784 | 0.767–0.794 |
+| Near-equal swap, small | Shared | 4,096 | 3 | 0.002 | 0.000 | 0.306 | 0.445 | 0.439–0.509 | 102.062 | 0.828 | 0.786–0.858 |
+| Near-equal swap, small | Shared | 16,384 | 3 | 0.002 | 0.000 | 0.298 | 0.904 | 0.904–0.906 | 103.522 | 1.245 | 1.237–1.266 |
+| Near-equal swap, small | Shared | Device | 3 | 0.002 | 0.000 | 0.295 | 1.518 | 1.517–1.519 | 100.198 | 1.858 | 1.851–1.881 |
+| Near-equal swap, small | External | 4,096 | 3 | 0.002 | 0.001 | 0.301 | 0.134 | 0.132–0.135 | 111.375 | 0.483 | 0.479–0.486 |
+| Coprime rotation | Shared | 512 | 3 | 0.007 | 0.001 | 0.363 | 42.758 | 42.643–42.826 | 143.962 | 43.231 | 43.173–43.291 |
+| Coprime rotation | Shared | 4,096 | 3 | 0.008 | 0.001 | 0.362 | 35.654 | 34.870–36.617 | 137.414 | 36.135 | 35.636–37.379 |
+| Coprime rotation | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.364 | 56.226 | 56.190–56.339 | 158.972 | 56.957 | 56.832–57.043 |
+| Coprime rotation | Shared | Device | 3 | 0.007 | 0.001 | 0.364 | 86.783 | 86.759–86.923 | 185.951 | 87.418 | 87.276–87.521 |
+| Coprime rotation | External | 4,096 | 3 | 0.007 | 0.002 | 0.356 | 7.474 | 7.466–7.478 | 117.567 | 7.882 | 7.862–7.889 |
+| Three blocks | Shared | 512 | 3 | 0.010 | 0.001 | 0.445 | 254.817 | 254.036–255.669 | 359.709 | 255.596 | 254.895–256.260 |
+| Three blocks | Shared | 4,096 | 3 | 0.009 | 0.001 | 0.441 | 249.674 | 245.381–264.204 | 365.984 | 250.207 | 245.911–264.731 |
+| Three blocks | Shared | 16,384 | 3 | 0.009 | 0.001 | 0.442 | 260.459 | 259.838–260.790 | 361.091 | 261.001 | 260.713–261.644 |
+| Three blocks | Shared | Device | 3 | 0.009 | 0.001 | 0.450 | 348.948 | 346.920–349.825 | 448.381 | 349.484 | 347.450–350.392 |
+| Three blocks | External | 4,096 | 3 | 0.009 | 0.002 | 0.443 | 53.305 | 53.299–53.315 | 165.276 | 53.833 | 53.832–53.866 |
+| Right shift 4096 B | Shared | 512 | 3 | 0.008 | 0.001 | 0.383 | 4.835 | 4.824–4.870 | 106.380 | 5.276 | 5.260–5.305 |
+| Right shift 4096 B | Shared | 4,096 | 3 | 0.008 | 0.001 | 0.389 | 4.757 | 4.741–4.759 | 106.088 | 5.197 | 5.185–5.228 |
+| Right shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.386 | 5.494 | 5.470–5.520 | 108.050 | 5.938 | 5.906–5.958 |
+| Right shift 4096 B | Shared | Device | 3 | 0.007 | 0.001 | 0.401 | 8.494 | 8.446–8.548 | 107.489 | 8.962 | 8.876–9.001 |
+| Right shift 4096 B | External | 4,096 | 3 | 0.007 | 0.002 | 0.401 | 7.357 | 7.355–7.361 | 118.426 | 7.818 | 7.817–7.821 |
+| Left shift 4096 B | Shared | 512 | 3 | 0.007 | 0.001 | 0.382 | 4.783 | 4.777–4.806 | 108.171 | 5.239 | 5.220–5.241 |
+| Left shift 4096 B | Shared | 4,096 | 3 | 0.007 | 0.001 | 0.392 | 4.695 | 4.689–4.706 | 106.247 | 5.145 | 5.141–5.145 |
+| Left shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.398 | 5.331 | 5.320–5.339 | 107.047 | 5.783 | 5.774–5.827 |
+| Left shift 4096 B | Shared | Device | 3 | 0.007 | 0.001 | 0.402 | 8.462 | 8.410–8.473 | 107.943 | 8.916 | 8.843–8.945 |
+| Left shift 4096 B | External | 4,096 | 3 | 0.007 | 0.002 | 0.395 | 6.091 | 6.086–6.124 | 116.768 | 6.578 | 6.541–6.587 |
+
+</details>
+
+<details>
+<summary>Boundary storage and logical writes</summary>
+
+| Layout | DAG | Cap B | Shared B/group | Shared groups | Sum B | Peak external B | Managed writes B | External writes B | Dispatches | WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | Shared | 512 | 512 | 1 | 512 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | Shared | 4,096 | 4,096 | 1 | 4,096 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | Shared | 16,384 | 16,384 | 1 | 16,384 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | Shared | Device | 49,152 | 1 | 49,152 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | External | 4,096 | 0 | — | 0 | 4,096 | 134,217,732 | 4,096 | 2 | 1.000031 |
+| Near-equal swap, small | Shared | 512 | 512 | 1 | 512 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | Shared | 4,096 | 4,096 | 1 | 4,096 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | Shared | 16,384 | 16,384 | 1 | 16,384 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | Shared | Device | 49,152 | 1 | 49,152 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | External | 4,096 | 0 | — | 0 | 4,036 | 262,148 | 4,036 | 2 | 1.015396 |
+| Coprime rotation | Shared | 512 | 512 | 1 | 512 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | Shared | 4,096 | 4,096 | 1 | 4,096 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | Shared | 16,384 | 16,384 | 1 | 16,384 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | Shared | Device | 49,152 | 1 | 49,152 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | External | 4,096 | 0 | — | 0 | 4,096 | 16,777,212 | 4,096 | 2 | 1.000244 |
+| Three blocks | Shared | 512 | 512 | 2 | 1,024 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | Shared | 4,096 | 4,096 | 2 | 8,192 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | Shared | 16,384 | 16,384 | 2 | 32,768 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | Shared | Device | 49,152 | 2 | 98,304 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | External | 4,096 | 0 | — | 0 | 4,096 | 123,033,016 | 4,096 | 2 | 1.000033 |
+| Right shift 4096 B | Shared | 512 | 512 | 1,024 | 524,288 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | Shared | 4,096 | 4,096 | 1,024 | 4,194,304 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | Shared | 16,384 | 16,384 | 1,024 | 16,777,216 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | Shared | Device | 49,152 | 1,024 | 50,331,648 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | External | 4,096 | 0 | — | 0 | 4,096 | 67,108,864 | 4,096 | 2 | 1.000061 |
+| Left shift 4096 B | Shared | 512 | 512 | 1,024 | 524,288 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | Shared | 4,096 | 4,096 | 1,024 | 4,194,304 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | Shared | 16,384 | 16,384 | 1,024 | 16,777,216 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | Shared | Device | 49,152 | 1,024 | 50,331,648 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | External | 4,096 | 0 | — | 0 | 4,096 | 67,108,864 | 4,096 | 2 | 1.000061 |
+
+</details>
+
+### Intel(R) Arc(tm) A770 Graphics (DG2)
+
+| Layout | 512 B | 4 KiB | 16 KiB | Device limit | External 4 KiB | External WA |
+| --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | 1,368.838 | 1,368.959 | 1,388.066 | 2,859.090 | 170.308 | 1.000031 |
+| Near-equal swap, small | 4.040 | 3.968 | 4.921 | 10.963 | 1.502 | 1.015396 |
+| Coprime rotation | 357.557 | 195.665 | 181.033 | 363.027 | 46.663 | 1.000244 |
+| Three blocks | 1,400.116 | 1,150.780 | 1,080.715 | 1,399.092 | 331.964 | 1.000033 |
+| Right shift 4096 B | 4.517 | 4.328 | 13.678 | 33.537 | 22.254 | 1.000061 |
+| Left shift 4096 B | 4.463 | 6.030 | 13.147 | 33.771 | 15.118 | 1.000061 |
+
+<details>
+<summary>Timing components and ranges (ms)</summary>
+
+| Layout | DAG | Cap B | Repeats | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | Shared | 512 | 3 | 0.008 | 0.001 | 0.094 | 1,368.173 | 1,368.156–1,368.182 | 2,572.740 | 1,368.838 | 1,368.562–1,368.860 |
+| Near-equal swap | Shared | 4,096 | 3 | 0.008 | 0.001 | 0.091 | 1,368.422 | 1,368.414–1,368.443 | 2,462.908 | 1,368.959 | 1,368.863–1,369.131 |
+| Near-equal swap | Shared | 16,384 | 3 | 0.008 | 0.001 | 0.102 | 1,387.465 | 1,385.813–1,387.890 | 2,648.935 | 1,388.066 | 1,386.144–1,388.418 |
+| Near-equal swap | Shared | Device | 3 | 0.008 | 0.000 | 0.095 | 2,858.830 | 2,844.248–2,881.603 | 4,062.802 | 2,859.090 | 2,844.480–2,882.073 |
+| Near-equal swap | External | 4,096 | 3 | 0.008 | 0.002 | 0.091 | 169.511 | 169.486–174.081 | 1,577.487 | 170.308 | 170.219–174.871 |
+| Near-equal swap, small | Shared | 512 | 3 | 0.002 | 0.000 | 0.035 | 3.693 | 3.619–3.907 | 4.873 | 4.040 | 3.828–4.324 |
+| Near-equal swap, small | Shared | 4,096 | 3 | 0.002 | 0.000 | 0.033 | 3.746 | 3.735–3.787 | 5.085 | 3.968 | 3.955–4.007 |
+| Near-equal swap, small | Shared | 16,384 | 3 | 0.002 | 0.000 | 0.033 | 4.674 | 4.642–4.689 | 6.058 | 4.921 | 4.920–5.056 |
+| Near-equal swap, small | Shared | Device | 3 | 0.002 | 0.000 | 0.039 | 10.696 | 10.130–11.085 | 12.437 | 10.963 | 10.469–11.346 |
+| Near-equal swap, small | External | 4,096 | 3 | 0.002 | 0.001 | 0.034 | 1.269 | 1.264–1.275 | 2.806 | 1.502 | 1.491–1.503 |
+| Coprime rotation | Shared | 512 | 3 | 0.008 | 0.001 | 0.075 | 356.844 | 356.807–356.870 | 359.039 | 357.557 | 357.303–357.654 |
+| Coprime rotation | Shared | 4,096 | 3 | 0.007 | 0.000 | 0.073 | 194.904 | 194.900–194.935 | 206.532 | 195.665 | 195.581–195.688 |
+| Coprime rotation | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.073 | 180.367 | 180.300–180.662 | 183.534 | 181.033 | 180.773–181.047 |
+| Coprime rotation | Shared | Device | 3 | 0.009 | 0.001 | 0.083 | 362.403 | 362.073–362.717 | 369.773 | 363.027 | 362.703–363.129 |
+| Coprime rotation | External | 4,096 | 3 | 0.007 | 0.002 | 0.059 | 46.185 | 46.184–46.185 | 49.836 | 46.663 | 46.611–46.940 |
+| Three blocks | Shared | 512 | 3 | 0.009 | 0.001 | 0.093 | 1,399.692 | 1,396.887–1,400.816 | 1,401.738 | 1,400.116 | 1,397.245–1,401.204 |
+| Three blocks | Shared | 4,096 | 3 | 0.008 | 0.001 | 0.092 | 1,149.871 | 1,149.845–1,150.804 | 1,158.496 | 1,150.780 | 1,150.520–1,151.495 |
+| Three blocks | Shared | 16,384 | 3 | 0.009 | 0.001 | 0.095 | 1,080.007 | 1,077.860–1,082.847 | 1,080.007 | 1,080.715 | 1,078.572–1,083.288 |
+| Three blocks | Shared | Device | 3 | 0.008 | 0.001 | 0.095 | 1,398.122 | 1,394.787–1,398.852 | 1,408.098 | 1,399.092 | 1,395.555–1,399.378 |
+| Three blocks | External | 4,096 | 3 | 0.009 | 0.002 | 0.091 | 331.132 | 331.117–341.218 | 356.867 | 331.964 | 331.954–342.048 |
+| Right shift 4096 B | Shared | 512 | 3 | 0.008 | 0.001 | 0.093 | 4.002 | 3.976–4.141 | 5.605 | 4.517 | 4.499–4.646 |
+| Right shift 4096 B | Shared | 4,096 | 3 | 0.007 | 0.001 | 0.090 | 3.789 | 3.782–4.268 | 4.688 | 4.328 | 4.246–4.746 |
+| Right shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.092 | 13.188 | 12.797–13.482 | 14.961 | 13.678 | 13.284–13.992 |
+| Right shift 4096 B | Shared | Device | 3 | 0.007 | 0.000 | 0.097 | 32.917 | 32.914–32.930 | 54.061 | 33.537 | 33.440–33.716 |
+| Right shift 4096 B | External | 4,096 | 3 | 0.007 | 0.002 | 0.089 | 21.423 | 20.479–23.713 | 27.568 | 22.254 | 21.022–24.301 |
+| Left shift 4096 B | Shared | 512 | 3 | 0.007 | 0.001 | 0.095 | 3.971 | 3.866–4.335 | 5.658 | 4.463 | 4.346–4.835 |
+| Left shift 4096 B | Shared | 4,096 | 3 | 0.006 | 0.001 | 0.085 | 5.553 | 5.498–5.640 | 7.419 | 6.030 | 5.972–6.130 |
+| Left shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.093 | 12.650 | 12.636–13.084 | 15.559 | 13.147 | 13.146–13.598 |
+| Left shift 4096 B | Shared | Device | 3 | 0.007 | 0.001 | 0.093 | 32.979 | 32.885–32.981 | 62.205 | 33.771 | 33.764–33.869 |
+| Left shift 4096 B | External | 4,096 | 3 | 0.007 | 0.001 | 0.088 | 14.668 | 14.654–15.570 | 15.282 | 15.118 | 15.109–16.026 |
+
+</details>
+
+<details>
+<summary>Boundary storage and logical writes</summary>
+
+| Layout | DAG | Cap B | Shared B/group | Shared groups | Sum B | Peak external B | Managed writes B | External writes B | Dispatches | WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | Shared | 512 | 512 | 1 | 512 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | Shared | 4,096 | 4,096 | 1 | 4,096 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | Shared | 16,384 | 16,384 | 1 | 16,384 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | Shared | Device | 49,152 | 1 | 49,152 | 0 | 134,217,732 | 0 | 1 | 1.000000 |
+| Near-equal swap | External | 4,096 | 0 | — | 0 | 4,096 | 134,217,732 | 4,096 | 2 | 1.000031 |
+| Near-equal swap, small | Shared | 512 | 512 | 1 | 512 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | Shared | 4,096 | 4,096 | 1 | 4,096 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | Shared | 16,384 | 16,384 | 1 | 16,384 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | Shared | Device | 49,152 | 1 | 49,152 | 0 | 262,148 | 0 | 1 | 1.000000 |
+| Near-equal swap, small | External | 4,096 | 0 | — | 0 | 4,036 | 262,148 | 4,036 | 2 | 1.015396 |
+| Coprime rotation | Shared | 512 | 512 | 1 | 512 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | Shared | 4,096 | 4,096 | 1 | 4,096 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | Shared | 16,384 | 16,384 | 1 | 16,384 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | Shared | Device | 49,152 | 1 | 49,152 | 0 | 16,777,212 | 0 | 1 | 1.000000 |
+| Coprime rotation | External | 4,096 | 0 | — | 0 | 4,096 | 16,777,212 | 4,096 | 2 | 1.000244 |
+| Three blocks | Shared | 512 | 512 | 2 | 1,024 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | Shared | 4,096 | 4,096 | 2 | 8,192 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | Shared | 16,384 | 16,384 | 2 | 32,768 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | Shared | Device | 49,152 | 2 | 98,304 | 0 | 123,033,016 | 0 | 1 | 1.000000 |
+| Three blocks | External | 4,096 | 0 | — | 0 | 4,096 | 123,033,016 | 4,096 | 2 | 1.000033 |
+| Right shift 4096 B | Shared | 512 | 512 | 1,024 | 524,288 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | Shared | 4,096 | 4,096 | 1,024 | 4,194,304 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | Shared | 16,384 | 16,384 | 1,024 | 16,777,216 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | Shared | Device | 49,152 | 1,024 | 50,331,648 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Right shift 4096 B | External | 4,096 | 0 | — | 0 | 4,096 | 67,108,864 | 4,096 | 2 | 1.000061 |
+| Left shift 4096 B | Shared | 512 | 512 | 1,024 | 524,288 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | Shared | 4,096 | 4,096 | 1,024 | 4,194,304 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | Shared | 16,384 | 16,384 | 1,024 | 16,777,216 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | Shared | Device | 49,152 | 1,024 | 50,331,648 | 0 | 67,108,864 | 0 | 1 | 1.000000 |
+| Left shift 4096 B | External | 4,096 | 0 | — | 0 | 4,096 | 67,108,864 | 4,096 | 2 | 1.000061 |
+
+</details>
+
+<!-- shared:end -->
+
 ## Comparison with Vulformer
 
 The upstream timings are fresh runs of Vulformer’s `measure_compressed_relocation` at `e9a7350ec`, the PR #512 revision with the same planner, schedule compiler, recorder and relocation shaders as the port's source commit. This binary used Clang 21.1.8 and Release `-O2 -UNDEBUG -D_GLIBCXX_ASSERTIONS`, with SPIR-V built by `glslang -V`. It receives the same move records and uses a 1 MiB grant and WA cap 2.000. Each layout starts a separate process and uses the median of three repetitions after the first sample. The original harness uses its own Vulkan runtime, backing allocation, pipeline and fence management, and an oracle reconstructed from its input pattern.
