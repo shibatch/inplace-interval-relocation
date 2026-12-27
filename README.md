@@ -1,6 +1,6 @@
 # In-place interval relocation in C++17
 
-Move several byte ranges within one buffer. Each move reads the original contents, even when another move overwrites its source. Bytes outside the destinations keep their values.
+Relocate overlapping byte ranges within a single buffer using a reusable plan. This C++17 sample implements the methods from Naoki Shibata’s [*Compressed Planning for In-Place Interval Relocation: Unit Write Amplification and Bounded-Scratch Parallelism* (arXiv:2612.41375)](https://arxiv.org/abs/2612.41375).
 
 [Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Benchmarks](#benchmarks) · [Vulkan](#vulkan)
 
