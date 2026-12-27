@@ -139,7 +139,7 @@ Reverse waves have no separate wave-count limit. Exploration allows up to 1,048,
 - Snapshot freezes starts in the low part of scratch. Reuse introduces grant-relative checkpoints for closed layouts and can write provisional values to the backing. Repeat blocking widens a proved contiguous dependency chain, using scratch that is free at all sites of the shared code. Scratch lifetimes end after the last read.
 - An overlapping Move uses residue chains in the direction that preserves unread data. With enough scratch and write credit, a separate first dispatch saves tile boundaries and the next dispatch processes the tiles in parallel.
 - The compiler bounds speculative records, program visits and logical transfers. Its separate 16,384-command limit accounts for ordered chain dispatches and the two phases of a staged Move. The driver-specific grouping of independent copy regions can further reduce the recorded count. The scheduler checks a conservative upper bound for each candidate. It does not compare actual command counts between routes. A rejected ordered program falls back to the complete cursor. The recorder verifies the chosen traffic and command bound.
-- Every native buffer transfer in Auto, Full and Copy uses the same length rule. For a transfer longer than 16 B with a 4, 8 or 12 B remainder, the recorder submits a multiple-of-16 prefix and the remainder as separate regions in the same `vkCmdCopyBuffer`. It applies the rule independently to every transfer in a group, including Full's write-back. The Intel Mesa workaround may subdivide the prefix further. The split changes `copy_regions` while preserving command counts, barriers, logical transfers and WA. Compute dispatches use their own vectorization rules. Chain dispatches keep a bounded list of addresses in push constants and preserve dependencies at both ends.
+- Every native buffer transfer in Auto, Full and Copy uses the same region builder. The recorder separates any 4, 8 or 12 B tail after a nonempty multiple-of-16 prefix and splits the prefix into regions of at most **2 GiB**. For example, 4 GiB + 4 B becomes two 2 GiB regions and one 4 B region in a single `vkCmdCopyBuffer`. The cap is a [performance choice](../VULKAN_BENCHMARKS.md#a-single-copy-region-at-the-4-gib-boundary) based on RTX measurements. It does not limit the size of a logical transfer. It applies the rule independently to every transfer in a group, including Full's write-back. The Intel Mesa workaround may subdivide the prefix further. The split changes `copy_regions` while preserving command counts, barriers, logical transfers and WA. Compute dispatches use their own vectorization rules. Chain dispatches keep a bounded list of addresses in push constants and preserve dependencies at both ends.
 
 The measurements compare the sample's cursor, automatic route and full-buffer snapshot. Full uses separate scratch large enough to copy all backings within the declared slice extents. The specialized Rotate route is limited to adjacent two-block exchanges. Forced Snapshot, Reuse and Wave profiles can select the cursor when their eligibility conditions fail. Read the recorded route and reason to distinguish those runs.
 
@@ -194,14 +194,23 @@ The original schedule peak is a sufficient scratch allocation. `counts.peak_scra
 
 ### Measure automatic selection
 
-The `selection` suite compares Auto with `standard` using the same wave generator. The `auto-full` suite measures Auto, Full and a single device-to-device copy (Copy). `Device::record_copy(backings, destination)` packs the complete backing slices in order into a disjoint destination, using the same transfer commands as the first phase of `record_full`. A driver may split a transfer into multiple regions. The benchmark verifies both the packed destination and the unchanged source buffers. For Copy, CSV `scratch_writes` gives the copy size. The CSV WA denominator remains the layout’s nonidentity byte count, even though Copy alone does not relocate data. Both accept `--archive` for the capture inputs. The CSV `recorder` field identifies the selected implementation separately from the schedule in `route`.
+The `selection` suite compares Auto with `standard` using the same wave generator. The `auto-full` suite measures Auto, Full and a single device-to-device copy (Copy) at the original sizes. The `large` suite uses the same methods for the [4 GB comparison](../VULKAN_BENCHMARKS.md#single-copy-baseline-on-the-rtx-5060-ti). `Device::record_copy(backings, destination)` packs the complete backing slices in order into a disjoint destination, using the same transfer commands as the first phase of `record_full`. The recorder can use multiple regions per transfer. The benchmark verifies both the packed destination and the unchanged source buffers. For Copy, CSV `scratch_writes` gives the copy size. The CSV WA denominator remains the layout’s nonidentity byte count, even though Copy alone does not relocate data. All three accept `--archive` for the capture inputs. The CSV `recorder` field identifies the selected implementation separately from the schedule in `route`.
 
 ```sh
 python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 --device 1 \
   --archive interval_relocation_reproduction.zip --suite selection --rounds 3 --output results/selection
 python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 \
-  --archive interval_relocation_reproduction.zip --suite auto-full --rounds 3 --output results/auto-full
+  --archive interval_relocation_reproduction.zip --suite large --rounds 3 --output results/large
 python3 vulkan/report.py results
+```
+
+Use the capture archive and three timed rounds for the full README report. The 4 GB Disjoint copy layout needs two 4 GB backing buffers plus an 8 GB snapshot for Full and Copy, in addition to guards and driver allocations. The benchmark checks the complete output on the host after each trial. Use `--layout` to measure individual layouts in a separate output directory.
+
+To time one contiguous 4 GB device-to-device copy independently, run the following command. The input sets the backing size to 4,000,000,000 bytes. The `copy` profile ignores the shift itself. Discard trial zero and take the median of `total_ms - record_ms` across the six remaining trials.
+
+```sh
+printf '1\n0 0 0 4 3999999996\n' |
+  build-vulkan/relocation_vk_bench 0 6 '4 GB reference' copy:1048576:2000
 ```
 
 The [copy-tail experiment](../VULKAN_BENCHMARKS.md#splitting-the-copy-tail) compares the default `copy` profile (`CopyTail::regions`) with `copy-keep` (`CopyTail::keep`) and `copy-commands` (`CopyTail::commands`). The latter two are experimental controls for `record_copy` only.
@@ -288,6 +297,6 @@ python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
 python3 vulkan/report.py results
 ```
 
-Run the shared and hybrid commands above in the same results directory for the complete comparison. The extended suite covers all main layouts outside the hybrid sweep. For the three captures the 512 B hybrid grant produces the same partition as the other two settings, so the driver times this setting alone. The root README reports Auto, Full and Copy timings on RTX 5060 Ti from the `auto-full` suite. The shared and hybrid profiles explicitly request DAG traversal and bypass automatic route selection.
+Run the shared and hybrid commands above in the same results directory for the complete comparison. The extended suite covers all main layouts outside the hybrid sweep. For the three captures the 512 B hybrid grant produces the same partition as the other two settings, so the driver times this setting alone. The root README reports Auto, Full and Copy timings on RTX 5060 Ti from the `large` suite. The shared and hybrid profiles explicitly request DAG traversal and bypass automatic route selection.
 
 The driver writes per-trial CSV, independent medians and ranges, exact input lists, environment information, and skipped or failed conditions. Device numbering depends on the installed ICDs. On Linux, prefix the benchmark commands with `taskset -c <cpu>` to match the single-host-CPU timing setup. Use `--layout` to select individual inputs. See [VULKAN_BENCHMARKS.md](../VULKAN_BENCHMARKS.md) for the timings and measurement boundaries.

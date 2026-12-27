@@ -1,5 +1,6 @@
 // Vulkan lowering adapted from Vulformer PR #512 (Boost Software License 1.0).
 #include "device.hpp"
+#include "copy_regions.hpp"
 #include "cooperative.hpp"
 #include <cstring>
 #include "checked.hpp"
@@ -112,37 +113,6 @@ public:
     return boundary;
   }
 };
-
-// Preserve the Mesa ANV linear-surface workaround from PR #512. Only
-// device-driver detection selects this alternative region encoding.
-void driver_regions(vk::BufferCopy copy, bool split, std::vector<vk::BufferCopy> &regions) {
-  constexpr vk::DeviceSize dimension = 16384, alignment = 64 * 1024, max_element = 16;
-  const auto element = vk::DeviceSize{1} << std::countr_zero(copy.srcOffset | copy.dstOffset | max_element);
-  const auto maximum = dimension * std::min(alignment, dimension * element);
-  const auto bulk = copy.size - copy.size % alignment;
-  if (!split || !bulk || (bulk == copy.size && copy.size <= maximum)) {
-    regions.push_back(copy);
-    return;
-  }
-  for (vk::DeviceSize pos = 0; pos < copy.size;) {
-    const auto bytes = pos < bulk ? std::min(maximum, bulk - pos) : copy.size - pos;
-    regions.emplace_back(copy.srcOffset + pos, copy.dstOffset + pos, bytes);
-    pos += bytes;
-  }
-}
-
-// Preserve a multiple-of-16 length for the bulk of each logical transfer,
-// including transfers batched into one command. ANV may subdivide the bulk.
-bool copy_regions(vk::BufferCopy copy, bool anv, CopyTail tail, std::vector<vk::BufferCopy> &regions) {
-  const auto remainder = copy.size % 16;
-  const bool split = tail != CopyTail::keep && remainder && copy.size > remainder;
-  if (split)
-    copy.size -= remainder;
-  driver_regions(copy, anv, regions);
-  if (split)
-    regions.emplace_back(copy.srcOffset + copy.size, copy.dstOffset + copy.size, remainder);
-  return split;
-}
 
 Slice part(Slice backing, Index start, Index length) {
   if (!backing.buffer || !length || (start | length) % 4 ||
@@ -263,7 +233,7 @@ public:
         }
       } else {
         regions.clear();
-        const bool split = copy_regions(op.region, owner_.split_driver_, tail, regions);
+        const bool split = detail::copy_regions(op.region, owner_.split_driver_, tail, regions);
         if (tail == CopyTail::commands && split) {
           // Experimental control for the copy-tail suite only.
           const auto last = regions.back();
@@ -277,7 +247,7 @@ public:
         while (!owner_.split_driver_ && tail != CopyTail::commands && i < ops.size() &&
                !ops[i].barrier && !ops[i].move && !ops[i].chain &&
                ops[i].source == op.source && ops[i].destination == op.destination)
-          copy_regions(ops[i++].region, false, tail, regions);
+          detail::copy_regions(ops[i++].region, false, tail, regions);
         begin_movement();
         cmd_.copyBuffer(op.source, op.destination, regions);
         ++batch_.counts_.copy_commands;

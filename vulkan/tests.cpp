@@ -1,5 +1,6 @@
 // Directed and seeded byte-oracle tests based on the relocation cases of PR #512.
 #include "fixture.hpp"
+#include "copy_regions.hpp"
 #include "compressed_relocation_program.hpp"
 
 #include <array>
@@ -257,6 +258,35 @@ void automatic_cases(Device &gpu) {
   }
   compare(moves, at, 4096, true);
   compare(moves, at, 65536, false);
+}
+
+// Check the same region builder used by the recorder without allocating
+// multi-GiB buffers on small devices or software Vulkan implementations.
+void large_copy_regions() {
+  constexpr vk::DeviceSize limit = 2ull << 30;
+  for (bool anv : {false, true}) {
+    for (auto bytes : {limit - 4, limit, limit + 4, limit + 16, 2 * limit - 16,
+                       2 * limit, 2 * limit + 12, 3 * limit + 20}) {
+      const vk::BufferCopy copy(132, 2 * limit + 256, bytes);
+      std::vector<vk::BufferCopy> regions;
+      const bool tail = detail::copy_regions(copy, anv, CopyTail::regions, regions);
+      require(tail == (bytes % 16 != 0), "incorrect large copy tail");
+      const auto bulk = bytes - bytes % 16;
+      if (!anv)
+        require(regions.size() == (bulk + limit - 1) / limit + tail,
+                "unexpected number of large copy regions");
+      vk::DeviceSize offset = 0;
+      for (const auto &region : regions) {
+        require(region.srcOffset == copy.srcOffset + offset &&
+                    region.dstOffset == copy.dstOffset + offset &&
+                    region.size && region.size <= limit &&
+                    (offset == bulk ? region.size == bytes % 16 : region.size % 16 == 0),
+                "invalid large copy region");
+        offset += region.size;
+      }
+      require(offset == bytes, "large copy changed the transfer size");
+    }
+  }
 }
 
 void directed(Device &gpu, Coverage &seen) {
@@ -546,6 +576,7 @@ void random_cases(Device &gpu, Coverage &seen) {
 int main(int argc, char **argv) {
   try {
     Device gpu(argc > 1 ? static_cast<std::uint32_t>(std::stoul(argv[1])) : 0);
+    large_copy_regions();
     Coverage seen;
     directed(gpu, seen);
     random_cases(gpu, seen);
