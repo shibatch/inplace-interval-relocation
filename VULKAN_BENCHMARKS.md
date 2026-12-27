@@ -46,6 +46,15 @@ Times are medians in ms. Copy Plan records the commands, Copy Exec includes subm
 
 <!-- copy:end -->
 
+### When Auto finishes before Copy
+
+Auto had a lower median Exec time than Copy on 21 of 29 layouts in this RTX run.
+
+- **Nine layouts moved fewer bytes than Copy.** These were the three captures, Disjoint copy and five shifts. Capture-254 moved 4,023,140,352 of 4,700,110,720 bytes. Of the 676,970,368 bytes outside the sources, 237,440,896 were gaps covered by neither sources nor destinations. The rest were destination-only bytes. For Right shift 256 B the difference in volume was just 256 B, too small to explain the timing difference on its own.
+- **Twelve layouts moved every byte.** Eleven had a buffer length that was not divisible by 16. The sweep below shows that a single copy can be unusually slow at those lengths. Auto splits the work differently and can use compute shaders. The remaining case, Single cycle, had a 16 MiB buffer and took 0.090 ms versus 0.105 ms for Copy. The measurements do not isolate the cause of that difference.
+
+The comparison uses logical relocation volume. Auto can also write temporary data to scratch. Three timed trials per method give limited evidence for small differences.
+
 ### Why Skew swap has a slow Copy time
 
 Skew swap exchanges adjacent blocks of 64 MiB and 4 B. The last word moves to the front and every other word shifts right by 4 B. There are no gaps. Auto writes all 67,108,868 bytes to the backing buffer and 1,048,324 bytes to external scratch.

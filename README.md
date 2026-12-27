@@ -235,7 +235,9 @@ Times are in milliseconds, reported as the median of three repeats for each phas
 - **Plan** includes building the relocation plan, choosing a schedule and recording commands. Full and Copy only record commands.
 - **Exec** runs from queue submission through fence completion. For Full this includes both the snapshot and the copy to the destinations. **Bold** marks the faster relocation (Auto or Full). Copy is a bandwidth reference.
 
-See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for [copy sizes and timings](VULKAN_BENCHMARKS.md#single-copy-baseline-on-the-rtx-5060-ti), scratch use and write amplification.
+**Why can Auto finish before Copy?** Copy transfers the entire buffer, including gaps and bytes outside the source intervals. For example, Capture-254 moves only 85.6% of the buffer. Even when every byte moves, the transfer pattern matters. Skew swap has no gaps, but copying 64 MiB + 4 B in one region took almost three times as long as copying 64 MiB on this RTX. Auto uses smaller transfers and compute shaders. Copy measures one way to transfer the data, so its time is not a lower bound.
+
+See [copy sizes and timings](VULKAN_BENCHMARKS.md#single-copy-baseline-on-the-rtx-5060-ti) and the [breakdown of faster Auto runs](VULKAN_BENCHMARKS.md#when-auto-finishes-before-copy).
 
 <!-- vulkan:start -->
 
