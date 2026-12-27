@@ -2094,13 +2094,15 @@ The 1.000 WA cap gives a closed cycle no writes for saving boundaries. For the l
 
 Each workgroup processes a whole cycle or open path at a time. The four shared columns show **median total milliseconds** for different per-workgroup capacity limits. Both tested devices allow 48 KiB. Each shared run has **WA 1.000000**, zero external scratch and one dispatch. Shared-memory reads and writes are excluded from WA. The external column uses a fresh direct DAG measurement with a 4 KiB external grant and WA cap 2.000. Expand the tables for actual storage, writes and GPU timestamps.
 
+The RTX uses 128 lanes for shared movement. The Arc uses 128 lanes below 128 workgroups and 16 lanes otherwise. The original 128-lane shader intermittently left words unchanged in Random 16 with 4 KiB external on Mesa 26.2.4. A 16-lane diagnostic run passed 201 consecutive trials of that input, but using 16 lanes for sparse dispatches caused device loss on long paths. The cutoff is empirical. Above 2,048 segments, the Arc uses a one-frame cursor because the eight-frame version intermittently failed verification on Gaps 64 and Aligned 256. The Arc results below use the revised shader selection.
+
 The driver ran the same six fixtures in seeded profile order with a fresh process per profile. Each process recorded one first trial and three repeated trials. The first trial includes pipeline creation. Every trial checked destinations, holes and guards against the original backing snapshot. The earlier zero-grant results appear under [Scratch and WA controls](#scratch-and-wa-controls).
 
 **Storage scope.** With 512 B per workgroup, Near-equal swap and Coprime rotation each dispatch one group (512 B total), Three blocks dispatches two (1 KiB total), and each shift dispatches 1,024 (512 KiB summed across groups). At 4 KiB per group each shift sums to 4 MiB. The external DAG has a single 4 KiB grant for the whole operation. The tables report the declared shared array size times the group count as “Sum B”. Only concurrently resident workgroups need storage at the same time, and hardware can round the allocation. Peak physical shared memory was not measured.
 
 All 192 shared trials passed verification, including the large Near-equal swap and Three blocks cases that previously lost the device at unit WA. On the smaller Near-equal swap the earlier zero-grant single worker took 40.531 ms on the RTX. Shared execution with 512 B took 0.784 ms. For a single long cycle, the external DAG can spread work over multiple workgroups and was faster at the cost of additional writes. Both shift directions have many independent paths. Shared execution with 4 KiB beat the external DAG on both GPUs for these inputs.
 
-A larger array increases the number of segments beyond the 128 lanes available to process them. Each extra segment needs another lookup and save. Using the full 48 KiB was slower than 4 KiB on every measured layout on both devices. The device limit describes capacity, and the best measured cap varies with the layout.
+A larger array can increase the number of segments beyond the available lanes. Each extra segment needs another lookup and save. Using the full 48 KiB was slower than 4 KiB on every measured layout on both devices. The device limit describes capacity, and the best measured cap varies with the layout.
 
 <!-- shared:start -->
 
@@ -2195,48 +2197,48 @@ A larger array increases the number of segments beyond the 128 lanes available t
 
 | Layout | 512 B | 4 KiB | 16 KiB | Device limit | External 4 KiB | External WA |
 | --- | --- | --- | --- | --- | --- | --- |
-| Near-equal swap | 1,368.838 | 1,368.959 | 1,388.066 | 2,859.090 | 170.308 | 1.000031 |
-| Near-equal swap, small | 4.040 | 3.968 | 4.921 | 10.963 | 1.502 | 1.015396 |
-| Coprime rotation | 357.557 | 195.665 | 181.033 | 363.027 | 46.663 | 1.000244 |
-| Three blocks | 1,400.116 | 1,150.780 | 1,080.715 | 1,399.092 | 331.964 | 1.000033 |
-| Right shift 4096 B | 4.517 | 4.328 | 13.678 | 33.537 | 22.254 | 1.000061 |
-| Left shift 4096 B | 4.463 | 6.030 | 13.147 | 33.771 | 15.118 | 1.000061 |
+| Near-equal swap | 1,423.789 | 1,418.518 | 1,449.485 | 3,022.645 | 180.086 | 1.000031 |
+| Near-equal swap, small | 4.154 | 4.307 | 5.711 | 11.796 | 1.324 | 1.015396 |
+| Coprime rotation | 372.733 | 202.833 | 187.959 | 381.878 | 45.295 | 1.000244 |
+| Three blocks | 1,469.952 | 1,218.389 | 1,143.542 | 1,481.268 | 322.063 | 1.000033 |
+| Right shift 4096 B | 6.595 | 12.446 | 41.258 | 348.824 | 22.461 | 1.000061 |
+| Left shift 4096 B | 6.642 | 12.811 | 41.083 | 345.255 | 15.479 | 1.000061 |
 
 <details>
 <summary>Timing components and ranges (ms)</summary>
 
 | Layout | DAG | Cap B | Repeats | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Near-equal swap | Shared | 512 | 3 | 0.008 | 0.001 | 0.094 | 1,368.173 | 1,368.156–1,368.182 | 2,572.740 | 1,368.838 | 1,368.562–1,368.860 |
-| Near-equal swap | Shared | 4,096 | 3 | 0.008 | 0.001 | 0.091 | 1,368.422 | 1,368.414–1,368.443 | 2,462.908 | 1,368.959 | 1,368.863–1,369.131 |
-| Near-equal swap | Shared | 16,384 | 3 | 0.008 | 0.001 | 0.102 | 1,387.465 | 1,385.813–1,387.890 | 2,648.935 | 1,388.066 | 1,386.144–1,388.418 |
-| Near-equal swap | Shared | Device | 3 | 0.008 | 0.000 | 0.095 | 2,858.830 | 2,844.248–2,881.603 | 4,062.802 | 2,859.090 | 2,844.480–2,882.073 |
-| Near-equal swap | External | 4,096 | 3 | 0.008 | 0.002 | 0.091 | 169.511 | 169.486–174.081 | 1,577.487 | 170.308 | 170.219–174.871 |
-| Near-equal swap, small | Shared | 512 | 3 | 0.002 | 0.000 | 0.035 | 3.693 | 3.619–3.907 | 4.873 | 4.040 | 3.828–4.324 |
-| Near-equal swap, small | Shared | 4,096 | 3 | 0.002 | 0.000 | 0.033 | 3.746 | 3.735–3.787 | 5.085 | 3.968 | 3.955–4.007 |
-| Near-equal swap, small | Shared | 16,384 | 3 | 0.002 | 0.000 | 0.033 | 4.674 | 4.642–4.689 | 6.058 | 4.921 | 4.920–5.056 |
-| Near-equal swap, small | Shared | Device | 3 | 0.002 | 0.000 | 0.039 | 10.696 | 10.130–11.085 | 12.437 | 10.963 | 10.469–11.346 |
-| Near-equal swap, small | External | 4,096 | 3 | 0.002 | 0.001 | 0.034 | 1.269 | 1.264–1.275 | 2.806 | 1.502 | 1.491–1.503 |
-| Coprime rotation | Shared | 512 | 3 | 0.008 | 0.001 | 0.075 | 356.844 | 356.807–356.870 | 359.039 | 357.557 | 357.303–357.654 |
-| Coprime rotation | Shared | 4,096 | 3 | 0.007 | 0.000 | 0.073 | 194.904 | 194.900–194.935 | 206.532 | 195.665 | 195.581–195.688 |
-| Coprime rotation | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.073 | 180.367 | 180.300–180.662 | 183.534 | 181.033 | 180.773–181.047 |
-| Coprime rotation | Shared | Device | 3 | 0.009 | 0.001 | 0.083 | 362.403 | 362.073–362.717 | 369.773 | 363.027 | 362.703–363.129 |
-| Coprime rotation | External | 4,096 | 3 | 0.007 | 0.002 | 0.059 | 46.185 | 46.184–46.185 | 49.836 | 46.663 | 46.611–46.940 |
-| Three blocks | Shared | 512 | 3 | 0.009 | 0.001 | 0.093 | 1,399.692 | 1,396.887–1,400.816 | 1,401.738 | 1,400.116 | 1,397.245–1,401.204 |
-| Three blocks | Shared | 4,096 | 3 | 0.008 | 0.001 | 0.092 | 1,149.871 | 1,149.845–1,150.804 | 1,158.496 | 1,150.780 | 1,150.520–1,151.495 |
-| Three blocks | Shared | 16,384 | 3 | 0.009 | 0.001 | 0.095 | 1,080.007 | 1,077.860–1,082.847 | 1,080.007 | 1,080.715 | 1,078.572–1,083.288 |
-| Three blocks | Shared | Device | 3 | 0.008 | 0.001 | 0.095 | 1,398.122 | 1,394.787–1,398.852 | 1,408.098 | 1,399.092 | 1,395.555–1,399.378 |
-| Three blocks | External | 4,096 | 3 | 0.009 | 0.002 | 0.091 | 331.132 | 331.117–341.218 | 356.867 | 331.964 | 331.954–342.048 |
-| Right shift 4096 B | Shared | 512 | 3 | 0.008 | 0.001 | 0.093 | 4.002 | 3.976–4.141 | 5.605 | 4.517 | 4.499–4.646 |
-| Right shift 4096 B | Shared | 4,096 | 3 | 0.007 | 0.001 | 0.090 | 3.789 | 3.782–4.268 | 4.688 | 4.328 | 4.246–4.746 |
-| Right shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.092 | 13.188 | 12.797–13.482 | 14.961 | 13.678 | 13.284–13.992 |
-| Right shift 4096 B | Shared | Device | 3 | 0.007 | 0.000 | 0.097 | 32.917 | 32.914–32.930 | 54.061 | 33.537 | 33.440–33.716 |
-| Right shift 4096 B | External | 4,096 | 3 | 0.007 | 0.002 | 0.089 | 21.423 | 20.479–23.713 | 27.568 | 22.254 | 21.022–24.301 |
-| Left shift 4096 B | Shared | 512 | 3 | 0.007 | 0.001 | 0.095 | 3.971 | 3.866–4.335 | 5.658 | 4.463 | 4.346–4.835 |
-| Left shift 4096 B | Shared | 4,096 | 3 | 0.006 | 0.001 | 0.085 | 5.553 | 5.498–5.640 | 7.419 | 6.030 | 5.972–6.130 |
-| Left shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.001 | 0.093 | 12.650 | 12.636–13.084 | 15.559 | 13.147 | 13.146–13.598 |
-| Left shift 4096 B | Shared | Device | 3 | 0.007 | 0.001 | 0.093 | 32.979 | 32.885–32.981 | 62.205 | 33.771 | 33.764–33.869 |
-| Left shift 4096 B | External | 4,096 | 3 | 0.007 | 0.001 | 0.088 | 14.668 | 14.654–15.570 | 15.282 | 15.118 | 15.109–16.026 |
+| Near-equal swap | Shared | 512 | 3 | 0.008 | 0.002 | 0.100 | 1,423.056 | 1,419.324–1,423.987 | 1,437.469 | 1,423.789 | 1,420.179–1,424.982 |
+| Near-equal swap | Shared | 4,096 | 3 | 0.008 | 0.002 | 0.088 | 1,418.062 | 1,418.025–1,418.070 | 3,675.682 | 1,418.518 | 1,418.342–1,418.799 |
+| Near-equal swap | Shared | 16,384 | 3 | 0.008 | 0.002 | 0.098 | 1,448.757 | 1,447.521–1,452.818 | 3,714.424 | 1,449.485 | 1,448.059–1,453.185 |
+| Near-equal swap | Shared | Device | 3 | 0.008 | 0.002 | 0.092 | 3,021.987 | 3,021.251–3,030.828 | 3,026.473 | 3,022.645 | 3,021.537–3,031.083 |
+| Near-equal swap | External | 4,096 | 3 | 0.008 | 0.002 | 0.091 | 179.228 | 173.135–181.435 | 193.296 | 180.086 | 174.103–182.283 |
+| Near-equal swap, small | Shared | 512 | 3 | 0.003 | 0.001 | 0.035 | 3.918 | 3.891–3.955 | 5.604 | 4.154 | 4.111–4.177 |
+| Near-equal swap, small | Shared | 4,096 | 3 | 0.002 | 0.001 | 0.035 | 4.092 | 3.855–4.164 | 5.573 | 4.307 | 4.096–4.389 |
+| Near-equal swap, small | Shared | 16,384 | 3 | 0.002 | 0.001 | 0.034 | 5.483 | 5.449–5.512 | 7.101 | 5.711 | 5.683–5.730 |
+| Near-equal swap, small | Shared | Device | 3 | 0.003 | 0.001 | 0.042 | 11.528 | 10.969–12.083 | 13.694 | 11.796 | 11.208–12.342 |
+| Near-equal swap, small | External | 4,096 | 3 | 0.002 | 0.001 | 0.034 | 1.096 | 1.092–1.113 | 2.521 | 1.324 | 1.313–1.337 |
+| Coprime rotation | Shared | 512 | 3 | 0.007 | 0.002 | 0.075 | 372.058 | 371.887–372.059 | 376.335 | 372.733 | 372.627–372.738 |
+| Coprime rotation | Shared | 4,096 | 3 | 0.007 | 0.002 | 0.076 | 201.970 | 201.967–202.074 | 209.916 | 202.833 | 202.735–202.947 |
+| Coprime rotation | Shared | 16,384 | 3 | 0.008 | 0.002 | 0.076 | 187.269 | 187.103–187.274 | 196.991 | 187.959 | 187.933–187.960 |
+| Coprime rotation | Shared | Device | 3 | 0.007 | 0.002 | 0.075 | 381.144 | 380.861–381.877 | 384.981 | 381.878 | 381.317–382.344 |
+| Coprime rotation | External | 4,096 | 3 | 0.008 | 0.002 | 0.071 | 44.475 | 44.474–44.476 | 54.067 | 45.295 | 44.988–45.301 |
+| Three blocks | Shared | 512 | 3 | 0.009 | 0.002 | 0.099 | 1,469.254 | 1,468.695–1,471.293 | 1,472.829 | 1,469.952 | 1,469.386–1,471.918 |
+| Three blocks | Shared | 4,096 | 3 | 0.008 | 0.002 | 0.093 | 1,217.725 | 1,216.821–1,218.990 | 1,232.237 | 1,218.389 | 1,217.514–1,219.705 |
+| Three blocks | Shared | 16,384 | 3 | 0.008 | 0.002 | 0.093 | 1,142.798 | 1,142.788–1,146.941 | 1,145.228 | 1,143.542 | 1,143.527–1,147.628 |
+| Three blocks | Shared | Device | 3 | 0.008 | 0.002 | 0.096 | 1,480.834 | 1,480.771–1,481.911 | 1,492.485 | 1,481.268 | 1,481.216–1,482.282 |
+| Three blocks | External | 4,096 | 3 | 0.009 | 0.002 | 0.090 | 321.220 | 321.200–326.094 | 344.323 | 322.063 | 321.992–326.980 |
+| Right shift 4096 B | Shared | 512 | 3 | 0.007 | 0.002 | 0.085 | 6.101 | 5.973–6.348 | 8.515 | 6.595 | 6.543–6.864 |
+| Right shift 4096 B | Shared | 4,096 | 3 | 0.007 | 0.002 | 0.093 | 11.990 | 11.064–12.396 | 2,246.119 | 12.446 | 11.517–13.197 |
+| Right shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.002 | 0.087 | 40.690 | 40.458–40.725 | 2,330.659 | 41.258 | 41.244–41.510 |
+| Right shift 4096 B | Shared | Device | 3 | 0.007 | 0.002 | 0.085 | 348.185 | 347.945–348.675 | 2,608.228 | 348.824 | 348.772–349.045 |
+| Right shift 4096 B | External | 4,096 | 3 | 0.007 | 0.002 | 0.093 | 21.972 | 18.930–23.598 | 22.934 | 22.461 | 19.518–24.086 |
+| Left shift 4096 B | Shared | 512 | 3 | 0.007 | 0.002 | 0.099 | 6.115 | 5.183–6.168 | 7.312 | 6.642 | 5.688–6.738 |
+| Left shift 4096 B | Shared | 4,096 | 3 | 0.007 | 0.002 | 0.094 | 12.223 | 12.155–12.700 | 12.951 | 12.811 | 12.622–13.179 |
+| Left shift 4096 B | Shared | 16,384 | 3 | 0.007 | 0.002 | 0.087 | 40.456 | 40.385–40.472 | 70.428 | 41.083 | 41.032–41.200 |
+| Left shift 4096 B | Shared | Device | 3 | 0.007 | 0.002 | 0.087 | 344.443 | 344.296–346.205 | 372.727 | 345.255 | 344.835–347.020 |
+| Left shift 4096 B | External | 4,096 | 3 | 0.007 | 0.001 | 0.087 | 14.996 | 14.994–15.793 | 15.078 | 15.479 | 15.452–16.258 |
 
 </details>
 
@@ -2282,11 +2284,11 @@ A larger array increases the number of segments beyond the 128 lanes available t
 
 ## Hybrid DAG
 
-The [hybrid schedule](vulkan/README.md#hybrid-dag-comparison) first saves boundaries between workgroups in external scratch. Each group then stages its own cuts in shared memory. Each shared or hybrid workgroup has 128 lanes and up to 512 B for boundary values. The external-only DAG uses one lane per outer segment. In the hybrid columns the heading gives the **external grant for the entire operation**.
+The [hybrid schedule](vulkan/README.md#hybrid-dag-comparison) first saves boundaries between workgroups in external scratch. Each group then stages its own cuts in shared memory. Each shared or hybrid workgroup has up to 512 B for boundary values. The movement shader uses the same lane counts as the shared-only sweep. The external-only DAG uses one lane per outer segment. In the hybrid columns the heading gives the **external grant for the entire operation**.
 
 The tables compare median total milliseconds from planning to fence completion. These runs use fresh measurements for both controls, one first trial and five repetitions per profile, randomized profile order and a separate process per profile. The external and hybrid profiles allow WA up to 2.000. Total WA includes external saves and excludes workgroup-local accesses. Each profile writes every managed destination once. Effective payload GB/s divides moved bytes by the median GPU timestamp interval, including both dispatches when external boundaries are needed. It counts each moved byte once. Hardware memory traffic and bandwidth utilization were not measured.
 
-Near-equal swap has one cycle. The external-only control gives 1,024 segments to eight workgroups. At 32 B the hybrid also uses eight movement workgroups, with eight outer segments and 128 inner segments each. Their timings are close on the RTX. A 512 B external grant gives 128 movement groups and 16,384 inner segments at WA 1.000003815. This brings the total down to 20.455 ms on the RTX and 27.521 ms on the Arc. The fastest measured grant for this layout was 4 KiB on the RTX and 2 KiB on the Arc.
+Near-equal swap has one cycle. The external-only control gives 1,024 segments to eight workgroups. At 32 B the hybrid also uses eight movement workgroups, with eight outer segments and 128 inner segments each. Their timings are close on the RTX. A 512 B external grant gives 128 movement groups and 16,384 inner segments at WA 1.000003815. This brings the total down to 20.455 ms on the RTX and 113.311 ms on the Arc. The fastest measured grant for this layout was 4 KiB on both devices.
 
 Each shift starts with 1,024 independent paths of equal length. Splitting them all once costs 4,096 B. Smaller hybrid grants select the shared-only route and have zero external writes. The expanded tables show the actual route and workgroup counts for each trial condition.
 
@@ -2407,60 +2409,60 @@ Each shift starts with 1,024 independent paths of equal length. Splitting them a
 
 | Layout | External 4 KiB | Shared only | Hybrid 32 B | Hybrid 128 B | Hybrid 512 B | Hybrid 2048 B | Hybrid 4096 B |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Near-equal swap | 174.156 | 1,423.821 | 184.924 | 53.286 | 27.521 | 24.032 | 26.458 |
-| Near-equal swap, small | 1.704 | 7.402 | 1.200 | 1.193 | 0.893 | 1.567 | 1.662 |
-| Coprime rotation | 45.289 | 372.724 | 47.459 | 15.757 | 9.793 | 2.949 | 3.475 |
-| Three blocks | 322.018 | 1,474.533 | 338.659 | 82.607 | 42.818 | 44.018 | 27.645 |
-| Right shift 4096 B | 23.405 | 6.270 | 6.315 | 6.433 | 6.204 | 6.108 | 7.966 |
-| Left shift 4096 B | 23.378 | 6.358 | 6.192 | 6.388 | 6.370 | 6.325 | 7.953 |
+| Near-equal swap | 173.917 | 1,424.905 | 178.962 | 52.448 | 113.311 | 40.183 | 32.451 |
+| Near-equal swap, small | 2.471 | 7.811 | 1.332 | 1.252 | 2.201 | 1.581 | 1.106 |
+| Coprime rotation | 45.171 | 372.504 | 47.600 | 15.444 | 25.563 | 4.915 | 3.775 |
+| Three blocks | 322.101 | 1,474.958 | 343.511 | 80.931 | 159.018 | 49.409 | 39.345 |
+| Right shift 4096 B | 23.438 | 6.672 | 6.631 | 6.698 | 6.825 | 6.215 | 9.519 |
+| Left shift 4096 B | 25.388 | 6.555 | 6.571 | 6.576 | 6.472 | 6.638 | 9.407 |
 
 <details>
 <summary>Timings (ms) and effective payload rate</summary>
 
 | Layout | Profile | Repeats | First total | Total | Total min–max | GPU | GPU min–max | GB/s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Near-equal swap | dag | 5 | 204.693 | 174.156 | 173.953–181.707 | 173.135 | 173.132–180.768 | 0.78 |
-| Near-equal swap | shared | 5 | 1,446.565 | 1,423.821 | 1,423.200–1,423.963 | 1,423.238 | 1,422.463–1,423.443 | 0.09 |
-| Near-equal swap | hybrid 32 B | 5 | 200.852 | 184.924 | 178.938–187.128 | 184.090 | 178.006–186.662 | 0.73 |
-| Near-equal swap | hybrid 128 B | 5 | 59.766 | 53.286 | 45.380–55.995 | 52.365 | 44.802–55.091 | 2.56 |
-| Near-equal swap | hybrid 512 B | 5 | 25.946 | 27.521 | 22.650–30.917 | 26.947 | 22.180–30.335 | 4.98 |
-| Near-equal swap | hybrid 2048 B | 5 | 22.364 | 24.032 | 20.256–26.558 | 23.463 | 19.782–25.893 | 5.72 |
-| Near-equal swap | hybrid 4096 B | 5 | 32.203 | 26.458 | 24.698–28.189 | 25.860 | 24.144–27.258 | 5.19 |
-| Near-equal swap, small | dag | 5 | 3.064 | 1.704 | 1.694–1.818 | 1.465 | 1.450–1.467 | 0.18 |
-| Near-equal swap, small | shared | 5 | 10.556 | 7.402 | 4.781–10.401 | 7.031 | 4.414–9.976 | 0.04 |
-| Near-equal swap, small | hybrid 32 B | 5 | 3.456 | 1.200 | 1.191–1.239 | 0.964 | 0.959–0.996 | 0.27 |
-| Near-equal swap, small | hybrid 128 B | 5 | 4.575 | 1.193 | 1.181–1.358 | 0.874 | 0.861–0.883 | 0.30 |
-| Near-equal swap, small | hybrid 512 B | 5 | 3.224 | 0.893 | 0.891–0.992 | 0.600 | 0.581–0.602 | 0.44 |
-| Near-equal swap, small | hybrid 2048 B | 5 | 3.720 | 1.567 | 1.453–1.573 | 1.284 | 1.195–1.316 | 0.20 |
-| Near-equal swap, small | hybrid 4096 B | 5 | 4.165 | 1.662 | 1.652–1.669 | 1.416 | 1.402–1.422 | 0.19 |
-| Coprime rotation | dag | 5 | 74.445 | 45.289 | 45.015–45.392 | 44.475 | 44.473–44.477 | 0.38 |
-| Coprime rotation | shared | 5 | 396.968 | 372.724 | 372.414–372.861 | 372.028 | 371.741–372.271 | 0.05 |
-| Coprime rotation | hybrid 32 B | 5 | 59.914 | 47.459 | 47.191–47.519 | 46.721 | 46.721–46.723 | 0.36 |
-| Coprime rotation | hybrid 128 B | 5 | 18.222 | 15.757 | 15.747–15.798 | 15.394 | 15.392–15.414 | 1.09 |
-| Coprime rotation | hybrid 512 B | 5 | 12.271 | 9.793 | 9.692–9.872 | 9.339 | 9.170–9.378 | 1.80 |
-| Coprime rotation | hybrid 2048 B | 5 | 5.446 | 2.949 | 2.905–3.004 | 2.528 | 2.507–2.564 | 6.64 |
-| Coprime rotation | hybrid 4096 B | 5 | 6.046 | 3.475 | 3.438–3.527 | 3.054 | 3.044–3.131 | 5.49 |
-| Three blocks | dag | 5 | 344.654 | 322.018 | 321.653–327.616 | 321.119 | 321.104–327.078 | 0.38 |
-| Three blocks | shared | 5 | 1,492.446 | 1,474.533 | 1,468.969–1,475.252 | 1,474.054 | 1,468.295–1,474.393 | 0.08 |
-| Three blocks | hybrid 32 B | 5 | 369.003 | 338.659 | 338.319–340.510 | 337.881 | 337.875–339.782 | 0.36 |
-| Three blocks | hybrid 128 B | 5 | 97.765 | 82.607 | 73.112–85.731 | 81.743 | 72.609–84.926 | 1.51 |
-| Three blocks | hybrid 512 B | 5 | 51.409 | 42.818 | 34.121–48.685 | 42.133 | 33.528–47.832 | 2.92 |
-| Three blocks | hybrid 2048 B | 5 | 38.752 | 44.018 | 39.363–47.187 | 43.139 | 38.807–46.312 | 2.85 |
-| Three blocks | hybrid 4096 B | 5 | 28.857 | 27.645 | 26.780–29.954 | 27.077 | 26.216–29.138 | 4.54 |
-| Right shift 4096 B | dag | 5 | 30.076 | 23.405 | 20.832–26.984 | 22.879 | 20.325–26.090 | 2.93 |
-| Right shift 4096 B | shared | 5 | 8.108 | 6.270 | 6.217–6.348 | 5.765 | 5.685–5.838 | 11.64 |
-| Right shift 4096 B | hybrid 32 B | 5 | 8.528 | 6.315 | 6.238–6.400 | 5.790 | 5.733–5.813 | 11.59 |
-| Right shift 4096 B | hybrid 128 B | 5 | 8.206 | 6.433 | 6.303–6.518 | 5.927 | 5.782–6.012 | 11.32 |
-| Right shift 4096 B | hybrid 512 B | 5 | 8.265 | 6.204 | 6.127–6.630 | 5.685 | 5.567–6.097 | 11.80 |
-| Right shift 4096 B | hybrid 2048 B | 5 | 7.593 | 6.108 | 6.096–6.456 | 5.616 | 5.560–5.918 | 11.95 |
-| Right shift 4096 B | hybrid 4096 B | 5 | 10.768 | 7.966 | 7.638–8.112 | 7.444 | 7.109–7.575 | 9.01 |
-| Left shift 4096 B | dag | 5 | 30.752 | 23.378 | 20.803–26.965 | 22.899 | 20.331–26.105 | 2.93 |
-| Left shift 4096 B | shared | 5 | 8.332 | 6.358 | 6.280–6.407 | 5.866 | 5.797–5.921 | 11.44 |
-| Left shift 4096 B | hybrid 32 B | 5 | 8.375 | 6.192 | 6.110–6.580 | 5.688 | 5.603–6.080 | 11.80 |
-| Left shift 4096 B | hybrid 128 B | 5 | 8.238 | 6.388 | 6.279–6.600 | 5.891 | 5.760–6.098 | 11.39 |
-| Left shift 4096 B | hybrid 512 B | 5 | 8.231 | 6.370 | 6.190–6.462 | 5.887 | 5.647–5.967 | 11.40 |
-| Left shift 4096 B | hybrid 2048 B | 5 | 8.384 | 6.325 | 6.316–6.439 | 5.849 | 5.764–5.914 | 11.47 |
-| Left shift 4096 B | hybrid 4096 B | 5 | 10.639 | 7.953 | 7.912–8.321 | 7.443 | 7.430–7.828 | 9.02 |
+| Near-equal swap | dag | 5 | 194.493 | 173.917 | 173.666–181.527 | 173.137 | 173.131–180.703 | 0.78 |
+| Near-equal swap | shared | 5 | 1,447.768 | 1,424.905 | 1,423.953–1,425.348 | 1,424.234 | 1,423.304–1,424.863 | 0.09 |
+| Near-equal swap | hybrid 32 B | 5 | 200.819 | 178.962 | 178.594–184.898 | 178.109 | 177.928–184.096 | 0.75 |
+| Near-equal swap | hybrid 128 B | 5 | 54.887 | 52.448 | 45.628–55.687 | 51.661 | 44.819–55.072 | 2.60 |
+| Near-equal swap | hybrid 512 B | 5 | 107.740 | 113.311 | 92.657–113.693 | 112.716 | 91.775–112.762 | 1.19 |
+| Near-equal swap | hybrid 2048 B | 5 | 37.744 | 40.183 | 33.588–42.385 | 39.325 | 33.062–41.528 | 3.41 |
+| Near-equal swap | hybrid 4096 B | 5 | 29.848 | 32.451 | 28.192–35.365 | 31.885 | 26.518–34.438 | 4.21 |
+| Near-equal swap, small | dag | 5 | 3.910 | 2.471 | 2.454–2.539 | 2.175 | 2.110–2.231 | 0.12 |
+| Near-equal swap, small | shared | 5 | 10.411 | 7.811 | 5.378–10.170 | 7.457 | 5.082–9.431 | 0.04 |
+| Near-equal swap, small | hybrid 32 B | 5 | 3.647 | 1.332 | 1.323–1.337 | 1.088 | 1.086–1.091 | 0.24 |
+| Near-equal swap, small | hybrid 128 B | 5 | 3.745 | 1.252 | 1.073–1.285 | 0.934 | 0.778–0.965 | 0.28 |
+| Near-equal swap, small | hybrid 512 B | 5 | 4.472 | 2.201 | 2.113–2.400 | 1.895 | 1.821–2.103 | 0.14 |
+| Near-equal swap, small | hybrid 2048 B | 5 | 3.844 | 1.581 | 1.548–1.608 | 1.300 | 1.274–1.329 | 0.20 |
+| Near-equal swap, small | hybrid 4096 B | 5 | 2,251.118 | 1.106 | 1.081–1.109 | 0.809 | 0.802–0.826 | 0.32 |
+| Coprime rotation | dag | 5 | 71.667 | 45.171 | 44.976–45.327 | 44.475 | 44.471–44.477 | 0.38 |
+| Coprime rotation | shared | 5 | 391.632 | 372.504 | 372.477–372.568 | 371.734 | 371.725–371.787 | 0.05 |
+| Coprime rotation | hybrid 32 B | 5 | 59.093 | 47.600 | 47.218–47.833 | 46.722 | 46.720–46.756 | 0.36 |
+| Coprime rotation | hybrid 128 B | 5 | 17.954 | 15.444 | 15.385–15.797 | 14.996 | 14.992–15.396 | 1.12 |
+| Coprime rotation | hybrid 512 B | 5 | 39.428 | 25.563 | 25.254–32.239 | 25.045 | 24.816–31.395 | 0.67 |
+| Coprime rotation | hybrid 2048 B | 5 | 7.658 | 4.915 | 4.901–4.958 | 4.535 | 4.532–4.537 | 3.70 |
+| Coprime rotation | hybrid 4096 B | 5 | 6.253 | 3.775 | 3.757–3.866 | 3.392 | 3.381–3.485 | 4.95 |
+| Three blocks | dag | 5 | 332.663 | 322.101 | 321.641–330.006 | 321.197 | 321.119–329.171 | 0.38 |
+| Three blocks | shared | 5 | 1,489.530 | 1,474.958 | 1,469.730–1,474.991 | 1,474.186 | 1,469.075–1,474.291 | 0.08 |
+| Three blocks | hybrid 32 B | 5 | 362.523 | 343.511 | 338.481–346.123 | 342.662 | 337.883–345.656 | 0.36 |
+| Three blocks | hybrid 128 B | 5 | 81.056 | 80.931 | 73.141–81.998 | 80.361 | 72.595–81.373 | 1.53 |
+| Three blocks | hybrid 512 B | 5 | 174.104 | 159.018 | 149.938–160.025 | 158.163 | 149.343–159.225 | 0.78 |
+| Three blocks | hybrid 2048 B | 5 | 63.351 | 49.409 | 39.762–50.665 | 48.896 | 39.018–50.136 | 2.52 |
+| Three blocks | hybrid 4096 B | 5 | 33.842 | 39.345 | 31.018–44.233 | 38.531 | 30.458–43.356 | 3.19 |
+| Right shift 4096 B | dag | 5 | 30.810 | 23.438 | 20.833–26.698 | 22.935 | 20.335–26.100 | 2.93 |
+| Right shift 4096 B | shared | 5 | 8.632 | 6.672 | 6.541–6.823 | 6.174 | 6.029–6.295 | 10.87 |
+| Right shift 4096 B | hybrid 32 B | 5 | 8.560 | 6.631 | 6.505–6.709 | 6.126 | 6.008–6.232 | 10.95 |
+| Right shift 4096 B | hybrid 128 B | 5 | 8.835 | 6.698 | 6.500–6.792 | 6.172 | 6.017–6.263 | 10.87 |
+| Right shift 4096 B | hybrid 512 B | 5 | 8.683 | 6.825 | 6.709–7.052 | 6.300 | 6.188–6.527 | 10.65 |
+| Right shift 4096 B | hybrid 2048 B | 5 | 7.944 | 6.215 | 4.573–6.802 | 5.702 | 4.014–6.309 | 11.77 |
+| Right shift 4096 B | hybrid 4096 B | 5 | 11.964 | 9.519 | 9.292–9.727 | 8.970 | 8.749–9.197 | 7.48 |
+| Left shift 4096 B | dag | 5 | 30.833 | 25.388 | 22.397–25.568 | 24.938 | 21.932–25.011 | 2.69 |
+| Left shift 4096 B | shared | 5 | 8.363 | 6.555 | 6.511–6.643 | 6.064 | 5.921–6.164 | 11.07 |
+| Left shift 4096 B | hybrid 32 B | 5 | 8.639 | 6.571 | 6.471–6.707 | 6.071 | 5.967–6.214 | 11.05 |
+| Left shift 4096 B | hybrid 128 B | 5 | 8.454 | 6.576 | 6.453–6.737 | 6.076 | 5.956–6.227 | 11.05 |
+| Left shift 4096 B | hybrid 512 B | 5 | 8.343 | 6.472 | 6.437–6.537 | 5.955 | 5.943–6.035 | 11.27 |
+| Left shift 4096 B | hybrid 2048 B | 5 | 8.718 | 6.638 | 6.365–6.752 | 6.135 | 5.902–6.210 | 10.94 |
+| Left shift 4096 B | hybrid 4096 B | 5 | 12.091 | 9.407 | 9.394–9.500 | 8.912 | 8.878–8.992 | 7.53 |
 
 </details>
 
@@ -2515,6 +2517,360 @@ Each shift starts with 1,024 independent paths of equal length. Splitting them a
 </details>
 
 <!-- hybrid:end -->
+
+## Additional shared and hybrid layouts
+
+The extended suite covers the remaining main layouts. Each synthetic layout uses a shared-only run and two hybrid grants, 512 B and 4 KiB external, with up to 512 B of shared memory per workgroup. The tables show median total milliseconds. Each profile runs in a fresh process with one first trial and three repeats. The earlier [hybrid comparison](#hybrid-dag) covers the other five main layouts and a smaller Near-equal swap. Auto and Direct DAG are the [main comparison](#main-comparison) medians with a 1 MiB external grant. Auto can combine reverse waves with a DAG dispatch for residual cycles. The other columns force DAG execution and skip wave selection.
+
+The actual route can be shared-only even with an external grant. A partition must fit all its boundary words. If the grant cannot fund a split, the workgroups process whole paths. The number of movement workgroups is capped at 65,535 per dispatch, with each group handling further segments in strides as needed.
+
+The three capture inputs produce the same partition with external grants of 0, 512 and 4,096 B. The longest path lengths are 74, 59 and 142 words for Capture-254, Capture-261 and Capture-109 respectively. For each capture we requested only the 512 B hybrid grant, with actual external usage of zero. Both direct and shared DAG movement reach 65,535 workgroups. Direct DAG assigns a path segment to each lane, while the shared variant assigns it to a whole workgroup. Many lanes can be idle on short paths. Auto covers all three inputs with reverse waves and needs no scratch. Dashes mark redundant profiles that were omitted. Failed profiles have no reported median. Each GPU run used one pinned host CPU.
+
+On the Arc, the timestamp query failed for all three forced shared capture runs before the host could verify the output. These rows report no time. The five device losses affected shared-only Random 256 and Random 1024 on both GPUs and hybrid Random 1024 with 512 B external on the Arc.
+
+On Random 1024, Auto selects Reuse on both GPUs, using 896 KiB of external scratch at WA 1.461504. Full uses 2,220,906,456 B at WA 2.000000. On the RTX, Reuse takes 31.764 ms on the GPU versus 49.896 ms for Full. Scheduling and recording take 12.050 and 8.507 ms respectively for Reuse. Including host work, the medians are 53.879 and 50.612 ms. Increasing the hybrid grant from 512 B to 4 KiB raises movement workgroups from 132 to 1,026 on the RTX, while total time increases from 5,600.384 to 6,142.473 ms.
+
+<!-- extended:start -->
+
+### NVIDIA GeForce RTX 5060 Ti — additional layouts
+
+| Layout | Auto | Direct DAG | Shared only | Hybrid 512 B | Hybrid 4096 B |
+| --- | --- | --- | --- | --- | --- |
+| Equal swap | 1.362 | 1.346 | 320.637 | 320.839 | 320.590 |
+| Skew swap | 0.558 | 5.133 | 42.580 | 5.807 | 4.596 |
+| Fibonacci swap | 1.111 | 49.007 | 584.228 | 53.283 | 48.936 |
+| Random 16 | 0.718 | 18.197 | 257.040 | 22.263 | 18.277 |
+| Random 64 | 2.435 | 75.171 | 1,839.910 | 92.131 | 80.251 |
+| Random 256 | 11.570 | 417.668 | device lost | 489.542 | 426.119 |
+| Random 1024 | 53.879 | 6,077.818 | device lost | 5,600.384 | 6,142.473 |
+| Gaps 64 | 32.849 | 110.145 | 174.253 | 174.590 | 175.867 |
+| Disjoint copy | 0.330 | 0.905 | 72.722 | 72.730 | 72.663 |
+| Single cycle | 0.331 | 1.069 | 10.307 | 1.160 | 1.084 |
+| Right shift 256 B | 0.534 | 4.021 | 8.523 | 6.315 | 5.173 |
+| Left shift 256 B | 0.623 | 3.459 | 8.532 | 5.417 | 4.393 |
+| Right shift 1048576 B | 0.633 | 4.242 | 8.392 | 8.395 | 8.353 |
+| Left shift 1048576 B | 0.652 | 3.921 | 8.352 | 8.310 | 8.306 |
+| Random 64 seed 20261226 | 0.828 | 2.457 | 53.999 | 2.351 | 2.200 |
+| Aligned 256 seed 20261226 | 2.655 | 3.028 | 8.290 | 8.204 | 8.268 |
+| Random 64 seed 20261227 | 0.669 | 2.365 | 33.091 | 2.158 | 2.079 |
+| Aligned 256 seed 20261227 | 2.560 | 2.913 | 7.657 | 7.577 | 7.564 |
+| Random 64 seed 512 | 0.821 | 2.390 | 72.968 | 2.095 | 2.115 |
+| Aligned 256 seed 512 | 2.608 | 2.985 | 8.007 | 8.028 | 8.069 |
+| Aligned 1024 | 12.747 | 13.907 | 59.223 | 95.633 | 71.470 |
+| Capture-254 | 33.396 | 7,302.630 | — | 38,761.544 | — |
+| Capture-261 | 24.122 | 4,502.614 | — | 35,327.869 | — |
+| Capture-109 | 22.291 | 2,559.272 | — | 24,539.173 | — |
+
+<details>
+<summary>Timings (ms) and effective payload rate</summary>
+
+| Layout | Profile | Repeats | First total | Total | Total min–max | GPU | GPU min–max | GB/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Equal swap | shared | 3 | 428.386 | 320.637 | 320.570–320.871 | 320.098 | 320.078–320.175 | 0.42 |
+| Equal swap | hybrid 512 B | 3 | 427.171 | 320.839 | 320.818–321.051 | 320.090 | 320.024–320.108 | 0.42 |
+| Equal swap | hybrid 4096 B | 3 | 429.284 | 320.590 | 320.557–320.903 | 320.071 | 320.051–320.081 | 0.42 |
+| Skew swap | shared | 3 | 148.822 | 42.580 | 42.446–42.582 | 42.045 | 41.907–42.064 | 1.60 |
+| Skew swap | hybrid 512 B | 3 | 213.255 | 5.807 | 5.794–5.817 | 5.360 | 5.345–5.370 | 12.52 |
+| Skew swap | hybrid 4096 B | 3 | 212.386 | 4.596 | 4.580–4.614 | 4.137 | 4.131–4.138 | 16.22 |
+| Fibonacci swap | shared | 3 | 690.537 | 584.228 | 583.944–584.707 | 583.632 | 583.333–583.835 | 0.17 |
+| Fibonacci swap | hybrid 512 B | 3 | 260.570 | 53.283 | 53.183–53.505 | 52.635 | 52.530–52.671 | 1.84 |
+| Fibonacci swap | hybrid 4096 B | 3 | 255.968 | 48.936 | 48.675–49.090 | 48.085 | 48.073–48.118 | 2.01 |
+| Random 16 | shared | 3 | 363.762 | 257.040 | 257.013–257.192 | 256.470 | 256.421–256.562 | 0.14 |
+| Random 16 | hybrid 512 B | 3 | 229.992 | 22.263 | 22.075–22.973 | 21.535 | 21.519–21.580 | 1.71 |
+| Random 16 | hybrid 4096 B | 3 | 228.012 | 18.277 | 18.199–18.284 | 17.745 | 17.731–17.751 | 2.08 |
+| Random 64 | shared | 3 | 1,948.140 | 1,839.910 | 1,839.896–1,840.017 | 1,838.834 | 1,838.251–1,838.941 | 0.07 |
+| Random 64 | hybrid 512 B | 3 | 302.892 | 92.131 | 92.085–92.403 | 91.312 | 91.230–91.383 | 1.39 |
+| Random 64 | hybrid 4096 B | 3 | 291.025 | 80.251 | 80.223–80.275 | 79.447 | 79.416–79.473 | 1.60 |
+| Random 256 | hybrid 512 B | 3 | 698.576 | 489.542 | 488.371–489.800 | 487.422 | 486.481–487.890 | 1.12 |
+| Random 256 | hybrid 4096 B | 3 | 634.743 | 426.119 | 425.775–437.941 | 424.234 | 424.158–436.290 | 1.29 |
+| Random 1024 | hybrid 512 B | 3 | 5,804.689 | 5,600.384 | 5,598.090–5,601.207 | 5,590.510 | 5,590.400–5,591.038 | 0.40 |
+| Random 1024 | hybrid 4096 B | 3 | 6,348.578 | 6,142.473 | 6,124.534–6,181.841 | 6,132.353 | 6,116.893–6,171.935 | 0.36 |
+| Gaps 64 | shared | 3 | 281.460 | 174.253 | 174.028–174.315 | 172.768 | 172.752–172.895 | 0.85 |
+| Gaps 64 | hybrid 512 B | 3 | 280.910 | 174.590 | 174.429–174.667 | 173.209 | 173.166–173.368 | 0.85 |
+| Gaps 64 | hybrid 4096 B | 3 | 387.044 | 175.867 | 175.855–176.194 | 174.671 | 174.577–174.688 | 0.84 |
+| Disjoint copy | shared | 3 | 178.487 | 72.722 | 72.717–72.764 | 72.199 | 72.198–72.200 | 0.23 |
+| Disjoint copy | hybrid 512 B | 3 | 179.556 | 72.730 | 72.722–72.907 | 72.196 | 72.124–72.210 | 0.23 |
+| Disjoint copy | hybrid 4096 B | 3 | 179.429 | 72.663 | 72.621–72.719 | 72.201 | 72.200–72.206 | 0.23 |
+| Single cycle | shared | 3 | 116.494 | 10.307 | 10.278–10.331 | 9.899 | 9.894–9.908 | 1.69 |
+| Single cycle | hybrid 512 B | 3 | 209.062 | 1.160 | 1.144–1.173 | 0.761 | 0.759–0.769 | 22.04 |
+| Single cycle | hybrid 4096 B | 3 | 208.295 | 1.084 | 1.053–1.086 | 0.681 | 0.681–0.683 | 24.63 |
+| Right shift 256 B | shared | 3 | 114.988 | 8.523 | 8.496–8.663 | 8.070 | 8.049–8.181 | 8.32 |
+| Right shift 256 B | hybrid 512 B | 3 | 214.023 | 6.315 | 6.305–6.457 | 5.850 | 5.840–5.989 | 11.47 |
+| Right shift 256 B | hybrid 4096 B | 3 | 212.416 | 5.173 | 5.162–5.227 | 4.723 | 4.685–4.745 | 14.21 |
+| Left shift 256 B | shared | 3 | 114.904 | 8.532 | 8.475–8.537 | 8.070 | 8.031–8.096 | 8.32 |
+| Left shift 256 B | hybrid 512 B | 3 | 212.897 | 5.417 | 5.344–5.471 | 4.916 | 4.897–5.019 | 13.65 |
+| Left shift 256 B | hybrid 4096 B | 3 | 212.407 | 4.393 | 4.330–4.401 | 3.916 | 3.885–3.957 | 17.14 |
+| Right shift 1048576 B | shared | 3 | 114.912 | 8.392 | 8.387–8.393 | 7.877 | 7.876–7.897 | 8.52 |
+| Right shift 1048576 B | hybrid 512 B | 3 | 115.164 | 8.395 | 8.363–8.419 | 7.869 | 7.857–7.884 | 8.53 |
+| Right shift 1048576 B | hybrid 4096 B | 3 | 118.541 | 8.353 | 8.349–8.355 | 7.859 | 7.858–7.873 | 8.54 |
+| Left shift 1048576 B | shared | 3 | 114.632 | 8.352 | 8.326–8.352 | 7.820 | 7.819–7.845 | 8.58 |
+| Left shift 1048576 B | hybrid 512 B | 3 | 114.611 | 8.310 | 8.307–8.312 | 7.819 | 7.817–7.821 | 8.58 |
+| Left shift 1048576 B | hybrid 4096 B | 3 | 115.474 | 8.306 | 8.263–8.330 | 7.823 | 7.812–7.848 | 8.58 |
+| Random 64 seed 20261226 | shared | 3 | 159.593 | 53.999 | 53.820–54.282 | 53.182 | 53.169–53.219 | 0.11 |
+| Random 64 seed 20261226 | hybrid 512 B | 3 | 210.148 | 2.351 | 2.332–2.438 | 1.843 | 1.838–1.845 | 3.15 |
+| Random 64 seed 20261226 | hybrid 4096 B | 3 | 209.782 | 2.200 | 2.195–2.266 | 1.706 | 1.704–1.718 | 3.41 |
+| Aligned 256 seed 20261226 | shared | 3 | 114.952 | 8.290 | 8.243–8.333 | 7.591 | 7.567–7.672 | 3.02 |
+| Aligned 256 seed 20261226 | hybrid 512 B | 3 | 115.085 | 8.204 | 8.171–8.289 | 7.564 | 7.537–7.587 | 3.03 |
+| Aligned 256 seed 20261226 | hybrid 4096 B | 3 | 114.695 | 8.268 | 8.155–9.043 | 7.538 | 7.511–7.628 | 3.04 |
+| Random 64 seed 20261227 | shared | 3 | 139.493 | 33.091 | 33.049–33.117 | 32.492 | 32.459–32.494 | 0.17 |
+| Random 64 seed 20261227 | hybrid 512 B | 3 | 210.522 | 2.158 | 2.140–2.245 | 1.654 | 1.654–1.661 | 3.42 |
+| Random 64 seed 20261227 | hybrid 4096 B | 3 | 209.662 | 2.079 | 2.058–2.137 | 1.593 | 1.583–1.595 | 3.55 |
+| Aligned 256 seed 20261227 | shared | 3 | 114.152 | 7.657 | 7.594–7.680 | 6.982 | 6.972–6.990 | 3.19 |
+| Aligned 256 seed 20261227 | hybrid 512 B | 3 | 113.902 | 7.577 | 7.497–7.615 | 6.964 | 6.950–6.983 | 3.20 |
+| Aligned 256 seed 20261227 | hybrid 4096 B | 3 | 114.167 | 7.564 | 7.418–7.726 | 6.936 | 6.884–7.085 | 3.21 |
+| Random 64 seed 512 | shared | 3 | 179.277 | 72.968 | 72.859–73.133 | 72.339 | 72.208–72.448 | 0.08 |
+| Random 64 seed 512 | hybrid 512 B | 3 | 209.939 | 2.095 | 2.077–2.151 | 1.587 | 1.586–1.591 | 3.54 |
+| Random 64 seed 512 | hybrid 4096 B | 3 | 209.082 | 2.115 | 2.108–2.185 | 1.629 | 1.622–1.637 | 3.45 |
+| Aligned 256 seed 512 | shared | 3 | 114.589 | 8.007 | 7.980–8.178 | 7.393 | 7.348–7.480 | 3.10 |
+| Aligned 256 seed 512 | hybrid 512 B | 3 | 114.317 | 8.028 | 7.977–8.048 | 7.399 | 7.338–7.416 | 3.09 |
+| Aligned 256 seed 512 | hybrid 4096 B | 3 | 114.321 | 8.069 | 7.980–8.115 | 7.461 | 7.301–7.490 | 3.07 |
+| Aligned 1024 | shared | 3 | 164.213 | 59.223 | 56.150–86.372 | 57.781 | 54.725–84.533 | 1.66 |
+| Aligned 1024 | hybrid 512 B | 3 | 170.492 | 95.633 | 63.576–105.079 | 94.177 | 61.948–103.610 | 1.02 |
+| Aligned 1024 | hybrid 4096 B | 3 | 199.948 | 71.470 | 63.509–86.783 | 69.706 | 61.551–85.203 | 1.38 |
+| Capture-254 | hybrid 512 B | 3 | 39,359.842 | 38,761.544 | 38,756.725–39,222.851 | 38,758.396 | 38,753.188–39,219.407 | 0.10 |
+| Capture-261 | hybrid 512 B | 3 | 35,352.523 | 35,327.869 | 35,298.771–35,372.938 | 35,323.862 | 35,295.452–35,369.019 | 0.11 |
+| Capture-109 | hybrid 512 B | 3 | 24,685.544 | 24,539.173 | 24,537.940–24,558.891 | 24,537.678 | 24,536.445–24,557.469 | 0.17 |
+
+</details>
+
+<details>
+<summary>Workgroups and writes</summary>
+
+| Layout | Profile | Route | Save WGs | Move WGs | Shared B/WG | External peak B | External writes B | WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Equal swap | shared | shared | 0 | 65535 | 8 | 0 | 0 | 1.000000000 |
+| Equal swap | hybrid 512 B | shared | 0 | 65535 | 8 | 0 | 0 | 1.000000000 |
+| Equal swap | hybrid 4096 B | shared | 0 | 65535 | 8 | 0 | 0 | 1.000000000 |
+| Skew swap | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Skew swap | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000007629 |
+| Skew swap | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Fibonacci swap | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Fibonacci swap | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000005298 |
+| Fibonacci swap | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000042388 |
+| Random 16 | shared | shared | 0 | 4 | 512 | 0 | 0 | 1.000000000 |
+| Random 16 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000013900 |
+| Random 16 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000111202 |
+| Random 64 | shared | shared | 0 | 32 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 | hybrid 512 B | hybrid | 2 | 158 | 512 | 512 | 512 | 1.000004033 |
+| Random 64 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000032260 |
+| Random 256 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000000939 |
+| Random 256 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000007509 |
+| Random 1024 | hybrid 512 B | hybrid | 2 | 132 | 512 | 512 | 512 | 1.000000231 |
+| Random 1024 | hybrid 4096 B | hybrid | 9 | 1026 | 512 | 4,096 | 4,096 | 1.000001844 |
+| Gaps 64 | shared | shared | 0 | 65535 | 512 | 0 | 0 | 1.000000000 |
+| Gaps 64 | hybrid 512 B | shared | 0 | 65535 | 512 | 0 | 0 | 1.000000000 |
+| Gaps 64 | hybrid 4096 B | hybrid | 3915 | 65535 | 512 | 4,072 | 4,072 | 1.000027813 |
+| Disjoint copy | shared | shared | 0 | 65535 | 4 | 0 | 0 | 1.000000000 |
+| Disjoint copy | hybrid 512 B | shared | 0 | 65535 | 4 | 0 | 0 | 1.000000000 |
+| Disjoint copy | hybrid 4096 B | shared | 0 | 65535 | 4 | 0 | 0 | 1.000000000 |
+| Single cycle | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Single cycle | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000030518 |
+| Single cycle | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000244141 |
+| Right shift 256 B | shared | shared | 0 | 64 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 256 B | hybrid 512 B | hybrid | 2 | 192 | 512 | 512 | 512 | 1.000007629 |
+| Right shift 256 B | hybrid 4096 B | hybrid | 9 | 1088 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Left shift 256 B | shared | shared | 0 | 64 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 256 B | hybrid 512 B | hybrid | 2 | 192 | 512 | 512 | 512 | 1.000007629 |
+| Left shift 256 B | hybrid 4096 B | hybrid | 9 | 1088 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Right shift 1048576 B | shared | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Right shift 1048576 B | hybrid 512 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Right shift 1048576 B | hybrid 4096 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Left shift 1048576 B | shared | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Left shift 1048576 B | hybrid 512 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Left shift 1048576 B | hybrid 4096 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261226 | shared | shared | 0 | 23 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261226 | hybrid 512 B | hybrid | 2 | 139 | 512 | 488 | 488 | 1.000083930 |
+| Random 64 seed 20261226 | hybrid 4096 B | hybrid | 9 | 1035 | 512 | 4,096 | 4,096 | 1.000704459 |
+| Aligned 256 seed 20261226 | shared | shared | 0 | 20480 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261226 | hybrid 512 B | shared | 0 | 20480 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261226 | hybrid 4096 B | shared | 0 | 20480 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261227 | shared | shared | 0 | 8 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261227 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000090610 |
+| Random 64 seed 20261227 | hybrid 4096 B | hybrid | 8 | 1022 | 512 | 4,088 | 4,088 | 1.000723466 |
+| Aligned 256 seed 20261227 | shared | shared | 0 | 3072 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261227 | hybrid 512 B | shared | 0 | 3072 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261227 | hybrid 4096 B | shared | 0 | 3072 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 512 | shared | shared | 0 | 3 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 512 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000091147 |
+| Random 64 seed 512 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000729175 |
+| Aligned 256 seed 512 | shared | shared | 0 | 9216 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 512 | hybrid 512 B | shared | 0 | 9216 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 512 | hybrid 4096 B | shared | 0 | 9216 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 1024 | shared | shared | 0 | 7168 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 1024 | hybrid 512 B | shared | 0 | 7168 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 1024 | hybrid 4096 B | shared | 0 | 7168 | 512 | 0 | 0 | 1.000000000 |
+| Capture-254 | hybrid 512 B | shared | 0 | 65535 | 296 | 0 | 0 | 1.000000000 |
+| Capture-261 | hybrid 512 B | shared | 0 | 65535 | 236 | 0 | 0 | 1.000000000 |
+| Capture-109 | hybrid 512 B | shared | 0 | 65535 | 512 | 0 | 0 | 1.000000000 |
+
+</details>
+
+### Intel(R) Arc(tm) A770 Graphics (DG2) — additional layouts
+
+| Layout | Auto | Direct DAG | Shared only | Hybrid 512 B | Hybrid 4096 B |
+| --- | --- | --- | --- | --- | --- |
+| Skew swap | 1.497 | 4.544 | 159.510 | 17.663 | 6.317 |
+| Fibonacci swap | 1.744 | 54.447 | 6,120.554 | 379.268 | 59.258 |
+| Random 16 | 1.125 | 26.955 | 1,801.839 | 198.595 | 29.351 |
+| Random 64 | 3.703 | 61.107 | 10,051.507 | 666.129 | 106.915 |
+| Random 256 | 28.975 | 309.053 | device lost | 3,485.758 | 519.604 |
+| Random 1024 | 98.318 | 1,192.576 | device lost | device lost | 3,047.445 |
+| Equal swap | 4.094 | 4.087 | 1,936.945 | 1,935.809 | 1,929.500 |
+| Gaps 64 | 61.974 | 153.072 | 1,308.585 | 1,307.827 | 1,313.900 |
+| Disjoint copy | 0.623 | 7.061 | 475.126 | 476.221 | 476.405 |
+| Single cycle | 0.863 | 2.470 | 42.793 | 5.357 | 1.547 |
+| Right shift 256 B | 1.468 | 3.965 | 8.568 | 18.615 | 9.214 |
+| Left shift 256 B | 1.466 | 3.958 | 8.718 | 21.435 | 9.926 |
+| Right shift 1048576 B | 1.230 | 4.722 | 101.668 | 101.500 | 102.342 |
+| Left shift 1048576 B | 1.080 | 4.711 | 102.786 | 103.006 | 102.765 |
+| Random 64 seed 20261226 | 1.973 | 14.114 | 297.545 | 35.857 | 16.158 |
+| Aligned 256 seed 20261226 | 6.695 | 7.021 | 53.654 | 53.631 | 53.260 |
+| Random 64 seed 20261227 | 1.769 | 13.663 | 184.567 | 31.256 | 9.120 |
+| Aligned 256 seed 20261227 | 6.332 | 7.057 | 71.365 | 68.076 | 70.413 |
+| Random 64 seed 512 | 2.078 | 14.943 | 412.174 | 31.160 | 9.589 |
+| Aligned 256 seed 512 | 6.521 | 7.111 | 68.600 | 68.176 | 66.768 |
+| Aligned 1024 | 26.386 | 22.534 | 347.561 | 348.153 | 298.137 |
+| Capture-254 | 77.620 | 7,819.839 | — | timestamp failed | — |
+| Capture-261 | 59.739 | 5,325.601 | — | timestamp failed | — |
+| Capture-109 | 43.716 | 2,936.522 | — | timestamp failed | — |
+
+<details>
+<summary>Timings (ms) and effective payload rate</summary>
+
+| Layout | Profile | Repeats | First total | Total | Total min–max | GPU | GPU min–max | GB/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Skew swap | shared | 3 | 188.140 | 159.510 | 159.294–159.741 | 158.726 | 158.720–158.905 | 0.42 |
+| Skew swap | hybrid 512 B | 3 | 19.126 | 17.663 | 17.575–18.892 | 17.114 | 17.103–18.407 | 3.92 |
+| Skew swap | hybrid 4096 B | 3 | 9.109 | 6.317 | 6.259–6.326 | 5.793 | 5.763–5.818 | 11.58 |
+| Fibonacci swap | shared | 3 | 6,133.016 | 6,120.554 | 6,119.944–6,128.485 | 6,120.372 | 6,119.818–6,128.312 | 0.02 |
+| Fibonacci swap | hybrid 512 B | 3 | 388.481 | 379.268 | 379.108–379.361 | 378.358 | 378.346–378.853 | 0.26 |
+| Fibonacci swap | hybrid 4096 B | 3 | 74.296 | 59.258 | 59.165–62.186 | 58.182 | 58.136–61.661 | 1.66 |
+| Random 16 | shared | 3 | 1,814.265 | 1,801.839 | 1,801.521–1,801.858 | 1,801.258 | 1,801.241–1,801.412 | 0.02 |
+| Random 16 | hybrid 512 B | 3 | 212.436 | 198.595 | 198.592–198.606 | 197.766 | 197.752–197.771 | 0.19 |
+| Random 16 | hybrid 4096 B | 3 | 33.330 | 29.351 | 29.327–29.592 | 28.876 | 28.872–28.900 | 1.28 |
+| Random 64 | shared | 3 | 10,052.877 | 10,051.507 | 10,049.696–10,051.827 | 10,051.753 | 10,049.681–10,051.795 | 0.01 |
+| Random 64 | hybrid 512 B | 3 | 663.744 | 666.129 | 657.951–683.478 | 665.053 | 657.206–682.430 | 0.19 |
+| Random 64 | hybrid 4096 B | 3 | 126.670 | 106.915 | 101.777–109.484 | 105.726 | 100.571–108.307 | 1.20 |
+| Random 256 | hybrid 512 B | 3 | 3,478.038 | 3,485.758 | 3,485.308–3,485.795 | 3,483.379 | 3,483.266–3,483.897 | 0.16 |
+| Random 256 | hybrid 4096 B | 3 | 511.099 | 519.604 | 511.909–519.708 | 516.791 | 509.792–517.579 | 1.06 |
+| Random 1024 | hybrid 4096 B | 3 | 3,069.799 | 3,047.445 | 3,038.399–3,059.161 | 3,037.585 | 3,028.483–3,049.015 | 0.73 |
+| Equal swap | shared | 3 | 1,941.706 | 1,936.945 | 1,935.066–1,941.761 | 1,936.566 | 1,934.740–1,941.436 | 0.07 |
+| Equal swap | hybrid 512 B | 3 | 1,952.294 | 1,935.809 | 1,934.755–1,939.305 | 1,935.394 | 1,934.305–1,938.956 | 0.07 |
+| Equal swap | hybrid 4096 B | 3 | 4,006.797 | 1,929.500 | 1,928.257–1,929.554 | 1,928.812 | 1,927.940–1,928.952 | 0.07 |
+| Gaps 64 | shared | 3 | 1,322.352 | 1,308.585 | 1,304.165–1,309.548 | 1,306.812 | 1,302.734–1,307.871 | 0.11 |
+| Gaps 64 | hybrid 512 B | 3 | 1,321.402 | 1,307.827 | 1,303.386–1,308.588 | 1,306.426 | 1,301.871–1,306.773 | 0.11 |
+| Gaps 64 | hybrid 4096 B | 3 | 1,339.588 | 1,313.900 | 1,308.896–1,314.947 | 1,312.429 | 1,307.337–1,313.550 | 0.11 |
+| Disjoint copy | shared | 3 | 478.405 | 475.126 | 474.773–476.968 | 474.447 | 474.375–476.115 | 0.04 |
+| Disjoint copy | hybrid 512 B | 3 | 478.549 | 476.221 | 475.795–476.478 | 475.498 | 475.127–476.015 | 0.04 |
+| Disjoint copy | hybrid 4096 B | 3 | 2,513.918 | 476.405 | 474.836–476.757 | 475.989 | 474.382–476.010 | 0.04 |
+| Single cycle | shared | 3 | 49.884 | 42.793 | 40.440–45.503 | 41.959 | 39.887–44.701 | 0.40 |
+| Single cycle | hybrid 512 B | 3 | 7.932 | 5.357 | 5.322–5.401 | 4.917 | 4.917–4.925 | 3.41 |
+| Single cycle | hybrid 4096 B | 3 | 3.808 | 1.547 | 1.518–1.660 | 1.164 | 1.137–1.171 | 14.42 |
+| Right shift 256 B | shared | 3 | 10.477 | 8.568 | 8.139–8.777 | 8.029 | 7.633–8.222 | 8.36 |
+| Right shift 256 B | hybrid 512 B | 3 | 19.773 | 18.615 | 18.567–18.626 | 18.109 | 18.103–18.126 | 3.71 |
+| Right shift 256 B | hybrid 4096 B | 3 | 11.888 | 9.214 | 9.199–9.224 | 8.715 | 8.691–8.715 | 7.70 |
+| Left shift 256 B | shared | 3 | 10.403 | 8.718 | 8.554–9.009 | 8.182 | 8.039–8.471 | 8.20 |
+| Left shift 256 B | hybrid 512 B | 3 | 24.228 | 21.435 | 21.396–21.906 | 20.914 | 20.890–21.392 | 3.21 |
+| Left shift 256 B | hybrid 4096 B | 3 | 12.899 | 9.926 | 9.892–9.962 | 9.398 | 9.372–9.443 | 7.14 |
+| Right shift 1048576 B | shared | 3 | 115.253 | 101.668 | 101.568–102.290 | 101.176 | 101.127–101.586 | 0.66 |
+| Right shift 1048576 B | hybrid 512 B | 3 | 110.372 | 101.500 | 101.429–102.258 | 100.847 | 100.626–101.412 | 0.67 |
+| Right shift 1048576 B | hybrid 4096 B | 3 | 2,141.703 | 102.342 | 101.719–120.153 | 101.339 | 100.800–119.232 | 0.66 |
+| Left shift 1048576 B | shared | 3 | 116.319 | 102.786 | 102.599–102.974 | 102.135 | 102.089–102.175 | 0.66 |
+| Left shift 1048576 B | hybrid 512 B | 3 | 112.171 | 103.006 | 102.608–103.074 | 102.411 | 102.047–102.456 | 0.66 |
+| Left shift 1048576 B | hybrid 4096 B | 3 | 114.008 | 102.765 | 102.598–102.931 | 102.213 | 102.207–102.362 | 0.66 |
+| Random 64 seed 20261226 | shared | 3 | 299.011 | 297.545 | 295.083–302.219 | 296.942 | 294.472–301.702 | 0.02 |
+| Random 64 seed 20261226 | hybrid 512 B | 3 | 47.512 | 35.857 | 35.857–35.987 | 35.182 | 35.177–35.239 | 0.17 |
+| Random 64 seed 20261226 | hybrid 4096 B | 3 | 18.436 | 16.158 | 16.095–16.269 | 15.557 | 15.539–15.561 | 0.37 |
+| Aligned 256 seed 20261226 | shared | 3 | 66.174 | 53.654 | 52.659–53.725 | 52.503 | 51.864–52.562 | 0.44 |
+| Aligned 256 seed 20261226 | hybrid 512 B | 3 | 72.878 | 53.631 | 53.532–53.729 | 52.640 | 52.551–52.713 | 0.44 |
+| Aligned 256 seed 20261226 | hybrid 4096 B | 3 | 63.187 | 53.260 | 53.105–53.409 | 52.352 | 52.087–52.477 | 0.44 |
+| Random 64 seed 20261227 | shared | 3 | 190.605 | 184.567 | 182.093–186.362 | 183.655 | 181.109–185.166 | 0.03 |
+| Random 64 seed 20261227 | hybrid 512 B | 3 | 43.360 | 31.256 | 31.129–31.262 | 30.349 | 30.349–30.351 | 0.19 |
+| Random 64 seed 20261227 | hybrid 4096 B | 3 | 11.333 | 9.120 | 9.107–9.181 | 8.604 | 8.595–8.609 | 0.66 |
+| Aligned 256 seed 20261227 | shared | 3 | 81.036 | 71.365 | 66.723–80.735 | 70.407 | 65.962–79.712 | 0.32 |
+| Aligned 256 seed 20261227 | hybrid 512 B | 3 | 85.571 | 68.076 | 67.606–72.914 | 67.062 | 66.547–72.266 | 0.33 |
+| Aligned 256 seed 20261227 | hybrid 4096 B | 3 | 76.710 | 70.413 | 68.096–71.120 | 69.713 | 67.013–70.071 | 0.32 |
+| Random 64 seed 512 | shared | 3 | 413.522 | 412.174 | 411.982–412.412 | 411.298 | 411.289–411.311 | 0.01 |
+| Random 64 seed 512 | hybrid 512 B | 3 | 46.142 | 31.160 | 31.145–31.273 | 30.208 | 30.207–30.210 | 0.19 |
+| Random 64 seed 512 | hybrid 4096 B | 3 | 12.150 | 9.589 | 9.545–9.643 | 9.057 | 9.008–9.072 | 0.62 |
+| Aligned 256 seed 512 | shared | 3 | 83.287 | 68.600 | 67.085–68.684 | 67.841 | 66.345–67.856 | 0.34 |
+| Aligned 256 seed 512 | hybrid 512 B | 3 | 83.673 | 68.176 | 67.693–69.633 | 67.383 | 66.623–68.885 | 0.34 |
+| Aligned 256 seed 512 | hybrid 4096 B | 3 | 76.131 | 66.768 | 66.766–68.894 | 66.084 | 66.045–67.826 | 0.35 |
+| Aligned 1024 | shared | 3 | 333.360 | 347.561 | 295.228–347.613 | 345.615 | 293.015–345.785 | 0.28 |
+| Aligned 1024 | hybrid 512 B | 3 | 354.492 | 348.153 | 297.772–358.198 | 346.502 | 295.263–356.118 | 0.28 |
+| Aligned 1024 | hybrid 4096 B | 3 | 355.212 | 298.137 | 294.768–300.682 | 296.186 | 292.534–298.830 | 0.32 |
+
+</details>
+
+<details>
+<summary>Workgroups and writes</summary>
+
+| Layout | Profile | Route | Save WGs | Move WGs | Shared B/WG | External peak B | External writes B | WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Skew swap | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Skew swap | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000007629 |
+| Skew swap | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Fibonacci swap | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Fibonacci swap | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000005298 |
+| Fibonacci swap | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000042388 |
+| Random 16 | shared | shared | 0 | 4 | 512 | 0 | 0 | 1.000000000 |
+| Random 16 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000013900 |
+| Random 16 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000111202 |
+| Random 64 | shared | shared | 0 | 32 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 | hybrid 512 B | hybrid | 2 | 158 | 512 | 512 | 512 | 1.000004033 |
+| Random 64 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000032260 |
+| Random 256 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000000939 |
+| Random 256 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000007509 |
+| Random 1024 | hybrid 4096 B | hybrid | 9 | 1026 | 512 | 4,096 | 4,096 | 1.000001844 |
+| Equal swap | shared | shared | 0 | 65535 | 8 | 0 | 0 | 1.000000000 |
+| Equal swap | hybrid 512 B | shared | 0 | 65535 | 8 | 0 | 0 | 1.000000000 |
+| Equal swap | hybrid 4096 B | shared | 0 | 65535 | 8 | 0 | 0 | 1.000000000 |
+| Gaps 64 | shared | shared | 0 | 65535 | 512 | 0 | 0 | 1.000000000 |
+| Gaps 64 | hybrid 512 B | shared | 0 | 65535 | 512 | 0 | 0 | 1.000000000 |
+| Gaps 64 | hybrid 4096 B | hybrid | 3915 | 65535 | 512 | 4,072 | 4,072 | 1.000027813 |
+| Disjoint copy | shared | shared | 0 | 65535 | 4 | 0 | 0 | 1.000000000 |
+| Disjoint copy | hybrid 512 B | shared | 0 | 65535 | 4 | 0 | 0 | 1.000000000 |
+| Disjoint copy | hybrid 4096 B | shared | 0 | 65535 | 4 | 0 | 0 | 1.000000000 |
+| Single cycle | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Single cycle | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000030518 |
+| Single cycle | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000244141 |
+| Right shift 256 B | shared | shared | 0 | 64 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 256 B | hybrid 512 B | hybrid | 2 | 192 | 512 | 512 | 512 | 1.000007629 |
+| Right shift 256 B | hybrid 4096 B | hybrid | 9 | 1088 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Left shift 256 B | shared | shared | 0 | 64 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 256 B | hybrid 512 B | hybrid | 2 | 192 | 512 | 512 | 512 | 1.000007629 |
+| Left shift 256 B | hybrid 4096 B | hybrid | 9 | 1088 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Right shift 1048576 B | shared | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Right shift 1048576 B | hybrid 512 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Right shift 1048576 B | hybrid 4096 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Left shift 1048576 B | shared | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Left shift 1048576 B | hybrid 512 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Left shift 1048576 B | hybrid 4096 B | shared | 0 | 65535 | 256 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261226 | shared | shared | 0 | 23 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261226 | hybrid 512 B | hybrid | 2 | 139 | 512 | 488 | 488 | 1.000083930 |
+| Random 64 seed 20261226 | hybrid 4096 B | hybrid | 9 | 1035 | 512 | 4,096 | 4,096 | 1.000704459 |
+| Aligned 256 seed 20261226 | shared | shared | 0 | 20480 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261226 | hybrid 512 B | shared | 0 | 20480 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261226 | hybrid 4096 B | shared | 0 | 20480 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261227 | shared | shared | 0 | 8 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 20261227 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000090610 |
+| Random 64 seed 20261227 | hybrid 4096 B | hybrid | 8 | 1022 | 512 | 4,088 | 4,088 | 1.000723466 |
+| Aligned 256 seed 20261227 | shared | shared | 0 | 3072 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261227 | hybrid 512 B | shared | 0 | 3072 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 20261227 | hybrid 4096 B | shared | 0 | 3072 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 512 | shared | shared | 0 | 3 | 512 | 0 | 0 | 1.000000000 |
+| Random 64 seed 512 | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000091147 |
+| Random 64 seed 512 | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000729175 |
+| Aligned 256 seed 512 | shared | shared | 0 | 9216 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 512 | hybrid 512 B | shared | 0 | 9216 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 256 seed 512 | hybrid 4096 B | shared | 0 | 9216 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 1024 | shared | shared | 0 | 7168 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 1024 | hybrid 512 B | shared | 0 | 7168 | 512 | 0 | 0 | 1.000000000 |
+| Aligned 1024 | hybrid 4096 B | shared | 0 | 7168 | 512 | 0 | 0 | 1.000000000 |
+
+</details>
+
+<!-- extended:end -->
 
 ## Comparison with Vulformer
 

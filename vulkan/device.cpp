@@ -24,6 +24,12 @@ constexpr std::uint32_t dag_spv[] =
 constexpr std::uint32_t shared_spv[] =
 #include "relocation_shared.inc"
 ;
+constexpr std::uint32_t small_shared_spv[] =
+#include "relocation_shared_small.inc"
+;
+constexpr std::uint32_t compact_shared_spv[] =
+#include "relocation_shared_compact.inc"
+;
 constexpr std::uint32_t move_spv[] =
 #include "relocation_memmove.inc"
 ;
@@ -305,13 +311,25 @@ CompressedRelocationPartition Device::hybrid_schedule(const CompressedRelocation
   return result;
 }
 
-const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t shared_words) {
+const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t shared_words,
+                                         std::uint64_t groups) {
   const bool shared = shader == Shader::shared;
-  auto &cached = shared ? shared_pipelines_[shared_words] : pipelines_[static_cast<std::size_t>(shader)];
+  // On Arc A770 (Mesa 26.2.4), 128 lanes intermittently missed writes at high
+  // group counts. Keep wide groups for sparse dispatches where 16 lanes can
+  // run into the watchdog on long paths. The threshold is empirical.
+  // For large dispatches, also reduce private cursor
+  // storage to avoid intermittent verification failures on Gaps 64 and Aligned 256.
+  auto variant = SharedVariant::wide;
+  if (shared && split_driver_ && groups >= 128)
+    variant = groups > 2048 ? SharedVariant::compact : SharedVariant::small;
+  auto &cached = shared ? shared_pipelines_[{shared_words, variant}]
+                        : pipelines_[static_cast<std::size_t>(shader)];
   if (cached.program)
     return cached;
   const bool dag = shader == Shader::dag || shader == Shader::direct;
   std::span<const std::uint32_t> code = dag ? std::span<const std::uint32_t>(dag_spv)
+      : variant == SharedVariant::compact ? std::span<const std::uint32_t>(compact_shared_spv)
+      : variant == SharedVariant::small ? std::span<const std::uint32_t>(small_shared_spv)
       : shared ? std::span<const std::uint32_t>(shared_spv)
       : shader == Shader::move ? std::span<const std::uint32_t>(move_spv)
       : shader == Shader::chain ? std::span<const std::uint32_t>(chain_spv)

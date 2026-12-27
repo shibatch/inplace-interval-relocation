@@ -31,7 +31,11 @@ layout(push_constant) uniform Arguments {
     uint group_count;
     uint stage_boundaries;
 } args;
+#ifdef SMALL_SHARED_GROUP
+layout(local_size_x = 16) in;
+#else
 layout(local_size_x = 128) in;
+#endif
 layout(constant_id = 0) const uint direct_only = 0u;
 
 uint64_t segments(uint64_t n) {
@@ -64,13 +68,17 @@ u64vec2 edge_at(uint id, uint64_t x, uint64_t rank) {
 // The continuation stack stores pending siblings or repeat tails. Discard
 // the oldest frame if a deep path fills it. After that retained suffix is
 // consumed, a rank seek recreates the omitted prefix of the stack.
+#ifdef SHORT_CURSOR
+const uint cursor_frames = 1u;
+#else
 const uint cursor_frames = 8u;
+#endif
 struct Frame {
     uint id, rank;
     uint64_t offset;
 };
 struct Cursor {
-    Frame pending[8];
+    Frame pending[cursor_frames];
     uint end, size;
     uint64_t affine_remaining, byte_stride;
     u64vec2 edge;

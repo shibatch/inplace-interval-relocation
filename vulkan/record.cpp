@@ -168,7 +168,7 @@ public:
   template <class Args>
   void dispatch(Device::Shader shader, const Args &args, Index x, std::uint32_t y = 1,
                 std::uint32_t shared_words = 0) {
-    const auto &pipeline = owner_.pipeline(shader, shared_words);
+    const auto &pipeline = owner_.pipeline(shader, shared_words, x);
     if (&pipeline != bound_) {
       cmd_.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline.program);
       bound_ = &pipeline;

@@ -228,25 +228,68 @@ def shared_results(folder):
     return '\n\n'.join(blocks)
 
 
-def hybrid_results(folder):
+def auto_rtx(rows, devices):
+    lines = []
+    for row in ordered(rows):
+        if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] != 'auto':
+            continue
+        if row['status'] != 'ok' or not row['total_ms_median']:
+            continue
+        method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
+            row['route'], row['route'].capitalize())
+        wa = (int(row['managed_bytes']) + int(row['scratch_writes'])) / int(row['moved_bytes'])
+        lines.append((row['case'], method, metric(row, 'total'), integer(row['peak_scratch']), f'{wa:.6f}'))
+    if lines:
+        return table(('Layout', 'Auto route', 'Total (ms)', 'Peak external B', 'WA'), lines)
+
+
+def hybrid_results(folder, extended=False):
     names = dict(line.split('\t', 1) for line in
                  json.loads((folder / 'environment.json').read_text())['devices'])
     groups = {}
     for row in read_csv(folder / 'summary.csv'):
         key = row['device'], row['case']
         groups.setdefault(key, {})[row['profile'], int(row['grant_bytes'])] = row
-    grants = (32, 128, 512, 2048, 4096)
-    profiles = [('dag', 4096), ('shared', 512)] + [('hybrid', cap) for cap in grants]
+    grants = (512, 4096) if extended else (32, 128, 512, 2048, 4096)
+    profiles = [('shared', 512)] + [('hybrid', cap) for cap in grants]
+    columns = ['Shared only', *(f'Hybrid {n} B' for n in grants)]
+    references = {}
+    main_summary = folder.parent / 'main' / 'summary.csv'
+    if extended and main_summary.is_file():
+        for row in read_csv(main_summary):
+            if row['profile'] in ('auto', 'dag') and row['status'] == 'ok':
+                references[row['device'], row['case'], row['profile']] = metric(row, 'total')
+        if references:
+            columns[:0] = ['Auto', 'Direct DAG']
+    if not extended:
+        profiles.insert(0, ('dag', 4096))
+        columns.insert(0, 'External 4 KiB')
+    failures = {}
+    if (folder / 'errors.csv').exists():
+        for error in read_csv(folder / 'errors.csv'):
+            mode, cap, _ = error['profiles'].split(':')
+            key = error['device'], error['case']
+            groups.setdefault(key, {})
+            failures[key, mode, int(cap)] = error['status']
     blocks = []
     for device in sorted({dev for dev, case in groups}):
         summary, timings, traffic = [], [], []
         for (dev, case), trials in groups.items():
             if dev != device:
                 continue
-            if set(trials) != set(profiles):
-                raise ValueError(f'Incomplete hybrid comparison for {dev} {case}')
             totals = []
+            if references:
+                totals.extend(references.get((dev, case, mode), '—') for mode in ('auto', 'dag'))
             for profile, grant in profiles:
+                if extended and case.startswith('Capture-') and (profile, grant) != ('hybrid', 512):
+                    totals.append('—')
+                    continue
+                failure = failures.get(((dev, case), profile, grant))
+                if failure:
+                    totals.append(failure)
+                    continue
+                if (profile, grant) not in trials:
+                    raise ValueError(f'Incomplete hybrid comparison for {dev} {case}')
                 row = trials[profile, grant]
                 if row['status'] != 'ok' or not row['gpu_ms_median']:
                     raise ValueError(f'Missing GPU timing for {dev} {case} {profile} {grant}')
@@ -265,9 +308,9 @@ def hybrid_results(folder):
                                 integer(row['shared_bytes_per_group']), integer(row['peak_scratch']),
                                 integer(row['scratch_writes']), f'{wa:.9f}'))
             summary.append((case, *totals))
-        blocks.extend((f'### {names[device]} — hybrid comparison',
-                       table(('Layout', 'External 4 KiB', 'Shared only',
-                              *(f'Hybrid {n} B' for n in grants)), summary),
+        title = 'additional layouts' if extended else 'hybrid comparison'
+        blocks.extend((f'### {names[device]} — {title}',
+                       table(('Layout', *columns), summary),
                        details('Timings (ms) and effective payload rate',
                                table(('Layout', 'Profile', 'Repeats', 'First total', 'Total',
                                       'Total min–max', 'GPU', 'GPU min–max', 'GB/s'), timings)),
@@ -283,6 +326,9 @@ def main():
     parser.add_argument('results', type=Path)
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
+    extended = args.results / 'extended'
+    if (extended / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'extended', hybrid_results(extended, extended=True))
     hybrid = args.results / 'hybrid'
     if (hybrid / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'hybrid', hybrid_results(hybrid))
@@ -300,7 +346,9 @@ def main():
                for dev in sorted(tested, key=int)}
 
     short = compact(datasets['main'], devices)
-    update(ROOT / 'README.md', 'vulkan', short)
+    automatic = auto_rtx(datasets['main'], devices)
+    if automatic:
+        update(ROOT / 'README.md', 'vulkan', automatic)
     blocks = [short, '### Recorded toolchain',
               table(('Field', 'Value'), (('System', env['platform']), ('C++', env['compiler']),
                                           ('Shader compiler', env['shader_compiler']),

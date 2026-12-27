@@ -94,6 +94,17 @@ def experiment(cases, suite):
             if name in ('Gaps 64', 'Disjoint copy', 'Right shift 4096 B'):
                 profiles.append(profile('waves'))
             yield name, moves, profiles
+    elif suite == 'extended':
+        covered = {name for name, _, _ in experiment(cases, 'hybrid')}
+        for name, moves in cases.items():
+            if name in covered:
+                continue
+            # All three capture grants yield identical, unsplit workgroup paths.
+            if name.startswith('Capture-'):
+                yield name, moves, [profile('hybrid', 512)]
+            else:
+                yield name, moves, [profile('hybrid', 4096), profile('hybrid', 512),
+                                    profile('shared', 512, 1000)]
     elif suite in ('controls', 'shared', 'hybrid'):
         words = 2**15
         cases = {**cases, 'Near-equal swap, small':
@@ -208,7 +219,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'controls', 'ablation', 'shared', 'hybrid'), default='main')
+    p.add_argument('--suite', choices=('main', 'controls', 'ablation', 'shared', 'hybrid', 'extended'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')
@@ -255,16 +266,22 @@ def main():
                 if code:
                     if code == 124:
                         status = 'timeout'
+                    elif 'Vulkan timestamp query failed' in stderr:
+                        status = 'timestamp failed'
                     elif 'ErrorDeviceLost' in stderr:
                         status = 'device lost'
                     else:
                         status = 'failed'
                     errors.append(dict(device=device, case=name, profiles=', '.join(batch),
                                        status=status, detail=stderr.strip()))
+                if errors:
                     save(args.output / 'errors.csv', errors)
+                else:
+                    (args.output / 'errors.csv').unlink(missing_ok=True)
                 save(args.output / 'trials.csv', rows)
                 save(args.output / 'summary.csv', summarize(rows))
-                if code and not (code == 124 or (args.isolate_profiles and status == 'device lost')):
+                if code and not (code == 124 or (args.isolate_profiles and
+                                                status in ('device lost', 'timestamp failed'))):
                     raise SystemExit(f'{name} failed on device {device}: {stderr}')
 
 

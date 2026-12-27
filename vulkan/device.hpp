@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace relocation_vk {
 
@@ -120,7 +121,7 @@ private:
   void submit(vk::CommandBuffer command, vk::Fence fence);
   Batch begin_batch();
   void end_batch(Batch &batch);
-  const Pipeline &pipeline(Shader, std::uint32_t shared_words = 0);
+  const Pipeline &pipeline(Shader, std::uint32_t shared_words, std::uint64_t groups);
 
   vk::UniqueInstance instance_;
   vk::PhysicalDevice physical_;
@@ -128,7 +129,8 @@ private:
   vk::Queue queue_;
   vk::UniqueCommandPool commands_;
   std::array<Pipeline, 5> pipelines_;
-  std::map<std::uint32_t, Pipeline> shared_pipelines_;
+  enum class SharedVariant { wide, small, compact };
+  std::map<std::pair<std::uint32_t, SharedVariant>, Pipeline> shared_pipelines_;
   Buffer staging_;
   std::uint32_t queue_family_ = 0, dispatch_limit_ = 0, dispatch_y_ = 0;
   std::uint64_t allocation_limit_ = 0;

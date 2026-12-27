@@ -216,33 +216,48 @@ Peak is the largest amount of live heap storage requested during construction. R
 
 </details>
 
+[Detailed results](BENCHMARKS.md) cover the paper’s schedules, write counts and scratch requirements. The [benchmark guide](bench/README.md) explains how to reproduce the measurements.
+
 ## Vulkan
 
-The optional [Vulkan sample](vulkan/README.md) implements GPU relocation with a reusable planner and an explicit scratch grant. Build it separately with CMake, Vulkan 1.2, and a C++20 compiler.
+The [C++20 Vulkan sample](vulkan/README.md) builds a reusable relocation plan on the CPU and executes it on GPU buffers. The automatic scheduler selects an execution method for the layout and scratch budget.
 
-These totals are medians from planning through fence completion. Auto and DAG have up to 1 MiB of scratch and a total write-amplification limit of 2. Full takes a separate snapshot of the entire managed layout. See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for all layouts, timings, and write counts.
+### RTX 5060 Ti results
+
+With `auto`, the external scratch limit was 1 MiB and the write amplification (WA) limit was 2. Total time is the median of three repeats from planning through fence completion. See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for both GPUs and all comparison methods.
 
 <!-- vulkan:start -->
 
-| GPU | Layout | Auto route | Auto (ms) | DAG (ms) | Full (ms) | Auto WA |
-| --- | --- | --- | --- | --- | --- | --- |
-| RTX 5060 Ti | Equal swap | dag | 1.362 | 1.346 | 1.626 | 1.000000 |
-| RTX 5060 Ti | Fibonacci swap | reuse | 1.111 | 49.007 | 3.355 | 1.634295 |
-| RTX 5060 Ti | Coprime rotation | snapshot | 0.376 | 2.037 | 0.744 | 1.500000 |
-| RTX 5060 Ti | Random 1024 | reuse | 53.879 | 6,077.818 | 50.612 | 1.461504 |
-| RTX 5060 Ti | Capture-254 | waves | 33.396 | 7,302.630 | 46.014 | 1.000000 |
-| RTX 5060 Ti | Capture-261 | waves | 24.122 | 4,502.614 | 45.197 | 1.000000 |
-| RTX 5060 Ti | Capture-109 | waves | 22.291 | 2,559.272 | 45.081 | 1.000000 |
-| Arc A770 | Equal swap | dag | 4.094 | 4.087 | 3.868 | 1.000000 |
-| Arc A770 | Fibonacci swap | reuse | 1.744 | 54.447 | 2.096 | 1.634295 |
-| Arc A770 | Coprime rotation | snapshot | 0.872 | 5.056 | 1.174 | 1.500000 |
-| Arc A770 | Random 1024 | reuse | 98.318 | 1,192.576 | 77.597 | 1.461504 |
-| Arc A770 | Capture-254 | waves | 77.620 | 7,819.839 | 56.339 | 1.000000 |
-| Arc A770 | Capture-261 | waves | 59.739 | 5,325.601 | 55.455 | 1.000000 |
-| Arc A770 | Capture-109 | waves | 43.716 | 2,936.522 | 57.738 | 1.000000 |
+| Layout | Auto route | Total (ms) | Peak external B | WA |
+| --- | --- | --- | --- | --- |
+| Aligned 1024 | Reuse | 12.747 | 1,028,096 | 1.643752 |
+| Aligned 256 seed 20261226 | Reuse | 2.655 | 1,048,576 | 1.629623 |
+| Aligned 256 seed 20261227 | Reuse | 2.560 | 1,040,384 | 1.701103 |
+| Aligned 256 seed 512 | Reuse | 2.608 | 1,040,384 | 1.556987 |
+| Capture-109 | Reverse waves | 22.291 | 0 | 1.000000 |
+| Capture-254 | Reverse waves | 33.396 | 0 | 1.000000 |
+| Capture-261 | Reverse waves | 24.122 | 0 | 1.000000 |
+| Coprime rotation | Snapshot | 0.376 | 1,048,576 | 1.500000 |
+| Disjoint copy | Reverse waves | 0.330 | 0 | 1.000000 |
+| Equal swap | DAG | 1.362 | 0 | 1.000000 |
+| Fibonacci swap | Reuse | 1.111 | 1,024,988 | 1.634295 |
+| Gaps 64 | Snapshot | 32.849 | 1,045,544 | 1.007141 |
+| Left shift 1048576 B | Reverse waves | 0.652 | 0 | 1.000000 |
+| Left shift 256 B | Reverse waves | 0.623 | 1,048,320 | 1.015621 |
+| Left shift 4096 B | Reverse waves | 0.608 | 1,048,576 | 1.015625 |
+| Near-equal swap | Snapshot | 1.120 | 1,048,576 | 1.500000 |
+| Random 1024 | Reuse | 53.879 | 917,504 | 1.461504 |
+| Random 16 | Reuse | 0.718 | 1,039,584 | 1.414129 |
+| Random 256 | Reuse | 11.570 | 917,504 | 1.440233 |
+| Random 64 | Reuse | 2.435 | 1,017,580 | 1.484693 |
+| Random 64 seed 20261226 | Reuse | 0.828 | 1,043,916 | 1.718273 |
+| Random 64 seed 20261227 | Snapshot | 0.669 | 1,041,632 | 1.184341 |
+| Random 64 seed 512 | Reuse | 0.821 | 1,046,228 | 1.657372 |
+| Right shift 1048576 B | Reverse waves | 0.633 | 0 | 1.000000 |
+| Right shift 256 B | Reverse waves | 0.534 | 1,048,320 | 1.015621 |
+| Right shift 4096 B | Reverse waves | 0.599 | 1,048,576 | 1.015625 |
+| Single cycle | Snapshot | 0.331 | 1,048,324 | 1.062485 |
+| Skew swap | Snapshot | 0.558 | 1,048,324 | 1.015621 |
+| Three blocks | Snapshot | 1.127 | 1,048,576 | 1.090909 |
 
 <!-- vulkan:end -->
-
-The [hybrid DAG comparison](VULKAN_BENCHMARKS.md#hybrid-dag) combines external boundary saves between workgroups with shared memory within each workgroup. The [shared memory DAG comparison](VULKAN_BENCHMARKS.md#shared-memory-dag) measures unit WA with zero external scratch. It varies the space reserved for boundary words from 512 B to the device limit per workgroup.
-
-[Detailed results](BENCHMARKS.md) cover the paper’s schedules, write counts and scratch requirements. The [benchmark guide](bench/README.md) explains how to reproduce the measurements.

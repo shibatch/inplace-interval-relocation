@@ -106,6 +106,11 @@ void directed(Device &gpu, Coverage &seen) {
   const std::array mixed{Move{{0, 0}, {1, 0}, 16}, Move{{1, 0}, {0, 4}, 16},
                          Move{{0, 24}, {1, 64}, 40}, Move{{1, 64}, {0, 24}, 40},
                          Move{{0, 80}, {0, 80}, 4}};
+  Fixture mixed_fixture(gpu, mixed, small);
+  const auto mixed_plan = gpu.plan(mixed, mixed_fixture.backings());
+  const auto automatic = mixed_plan.choose_execution({});
+  require(!automatic.waves.empty() && automatic.wave_units == 8 && automatic.segments,
+          "automatic execution should combine open-path waves with closed-cycle traversal");
   const std::array identity{Move{{0, 32}, {0, 32}, 12}};
   const std::array touching{Move{{0, 0}, {0, 4}, 4}};
   const std::array out_of_bounds{Move{{0, 4092}, {0, 0}, 8}};
@@ -140,6 +145,12 @@ void directed(Device &gpu, Coverage &seen) {
     trial(gpu, moves, large, {.mode = Mode::dag, .scratch_bytes = 0}, seen);
     trial(gpu, moves, large, {.mode = Mode::snapshot, .scratch_bytes = 4096}, seen);
     trial(gpu, moves, large, {.mode = Mode::reuse, .scratch_bytes = 4096}, seen);
+  }
+  // The same two-word shared array can require different pipelines. The
+  // last dispatch has more paths than the recorder's 65,535-group limit.
+  for (auto groups : {1u, 128u, 65536u}) {
+    const std::array<std::uint64_t, 1> bytes{8ull * groups};
+    trial(gpu, swap(4 * groups, 4 * groups), bytes, {}, seen);
   }
   // One long closed cycle. Each workgroup needs exactly one external word.
   const auto single = swap(65536, 65532);
