@@ -198,6 +198,67 @@ void cooperative_cases(Device &gpu) {
 
 void directed(Device &gpu, Coverage &seen) {
   cooperative_cases(gpu);
+  // Mix wide direct cycles with scalar cycles in the same dispatch. Check
+  // the exact vector threshold, a partial last WG and an unaligned width.
+  constexpr std::uint64_t width = 256 * 1024;
+  const std::array<std::uint64_t, 1> wide{4 * width};
+  for (auto bytes : {width, width + 16, width + 4}) {
+    auto cycles = swap(bytes, bytes);
+    const auto start = 3 * width + 4;
+    cycles.push_back({{0, start}, {0, start + 20}, 20});
+    cycles.push_back({{0, start + 20}, {0, start}, 20});
+    Fixture fixture(gpu, cycles, wide);
+    const auto plan = gpu.plan(cycles, fixture.backings());
+    const auto schedule = plan.choose_execution({.mode = Mode::dag});
+    fixture.restore();
+    auto direct = gpu.record(plan, schedule, fixture.backings());
+    gpu.execute(direct);
+    fixture.verify();
+    fixture.restore();
+    auto bands = gpu.record_cooperative(plan, schedule, fixture.backings(), {}, {128, 0});
+    const auto active = bytes / (bytes % 16 ? 4 : 16) + 5;
+    require(bands.counts().active_lanes == active, "incorrect cycle vector width");
+    gpu.execute(bands);
+    fixture.verify();
+  }
+  const auto equal = swap(width, width);
+  Fixture aligned(gpu, equal, wide);
+  Scratch temp(gpu, width);
+  aligned.restore();
+  auto rotate_wide = gpu.record_rotation(equal, aligned.backings(), temp.lease());
+  gpu.execute(rotate_wide);
+  aligned.verify();
+  const std::array triple{Move{{0, 0}, {0, width}, width}, Move{{0, width}, {0, 2 * width}, width},
+                          Move{{0, 2 * width}, {0, 0}, width}};
+  Fixture chain(gpu, triple, wide);
+  const auto chain_plan = gpu.plan(triple, chain.backings());
+  const auto snapshot = chain_plan.choose_execution({.mode = Mode::snapshot, .scratch_bytes = width});
+  chain.restore();
+  auto ordered = gpu.record(chain_plan, snapshot, chain.backings(), temp.lease());
+  require(ordered.counts().chain_dispatches != 0, "expected a wide ordered chain");
+  gpu.execute(ordered);
+  chain.verify();
+  temp.verify(ordered.counts().peak_scratch);
+
+  for (auto delta : {256u, 260u, 256u * 1024}) {
+    for (auto move : {Move{{0, 0}, {0, delta}, 2 * width}, Move{{0, delta}, {0, 0}, 2 * width}}) {
+      const std::array shifts{move};
+      Fixture shifted(gpu, shifts, wide);
+      const auto shift = gpu.plan(shifts, shifted.backings());
+      const auto schedule = shift.choose_execution({.scratch_bytes = width});
+      shifted.restore();
+      auto work = gpu.record(shift, schedule, shifted.backings(), temp.lease());
+      temp.mark_unused(work.counts().peak_scratch);
+      gpu.execute(work);
+      shifted.verify();
+      temp.verify(work.counts().peak_scratch);
+      shifted.restore();
+      const auto no_scratch = shift.choose_execution({});
+      auto streaming = gpu.record_cooperative(shift, no_scratch, shifted.backings(), {}, {128, 0});
+      gpu.execute(streaming);
+      shifted.verify();
+    }
+  }
   const std::array<std::uint64_t, 2> small{4096, 4096};
   const std::array mixed{Move{{0, 0}, {1, 0}, 16}, Move{{1, 0}, {0, 4}, 16},
                          Move{{0, 24}, {1, 64}, 40}, Move{{1, 64}, {0, 24}, 40},

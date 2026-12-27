@@ -239,11 +239,11 @@ With `auto`, the external scratch limit was 1 MiB and the write amplification (W
 | Capture-261 | Reverse waves | 24.122 | 0 | 1.000000 |
 | Coprime rotation | Snapshot | 0.376 | 1,048,576 | 1.500000 |
 | Disjoint copy | Reverse waves | 0.330 | 0 | 1.000000 |
-| Equal swap | DAG | 1.362 | 0 | 1.000000 |
+| Equal swap | DAG | 1.152 | 0 | 1.000000 |
 | Fibonacci swap | Reuse | 1.111 | 1,024,988 | 1.634295 |
 | Gaps 64 | Snapshot | 32.849 | 1,045,544 | 1.007141 |
-| Left shift 1048576 B | Reverse waves | 0.652 | 0 | 1.000000 |
-| Left shift 256 B | Reverse waves | 0.623 | 1,048,320 | 1.015621 |
+| Left shift 1048576 B | Reverse waves | 0.631 | 0 | 1.000000 |
+| Left shift 256 B | Reverse waves | 0.624 | 1,048,320 | 1.015621 |
 | Left shift 4096 B | Reverse waves | 0.608 | 1,048,576 | 1.015625 |
 | Near-equal swap | Snapshot | 1.120 | 1,048,576 | 1.500000 |
 | Random 1024 | Reuse | 53.879 | 917,504 | 1.461504 |
@@ -253,8 +253,8 @@ With `auto`, the external scratch limit was 1 MiB and the write amplification (W
 | Random 64 seed 20261226 | Reuse | 0.828 | 1,043,916 | 1.718273 |
 | Random 64 seed 20261227 | Snapshot | 0.669 | 1,041,632 | 1.184341 |
 | Random 64 seed 512 | Reuse | 0.821 | 1,046,228 | 1.657372 |
-| Right shift 1048576 B | Reverse waves | 0.633 | 0 | 1.000000 |
-| Right shift 256 B | Reverse waves | 0.534 | 1,048,320 | 1.015621 |
+| Right shift 1048576 B | Reverse waves | 0.627 | 0 | 1.000000 |
+| Right shift 256 B | Reverse waves | 0.524 | 1,048,320 | 1.015621 |
 | Right shift 4096 B | Reverse waves | 0.599 | 1,048,576 | 1.015625 |
 | Single cycle | Snapshot | 0.331 | 1,048,324 | 1.062485 |
 | Skew swap | Snapshot | 0.558 | 1,048,324 | 1.015621 |

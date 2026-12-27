@@ -15,18 +15,20 @@ foreach(shader IN LISTS shaders)
   list(APPEND compiled_shaders "${output}")
 endforeach()
 
-function(compile_shared_shader name)
+function(compile_variant name source)
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${name}.inc")
   add_custom_command(OUTPUT "${output}"
-    COMMAND "${GLSLC}" --target-env=vulkan1.2 -O -mfmt=c -DSHARED_DAG ${ARGN}
-            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/relocation_compressed.comp" -o "${output}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/relocation_compressed.comp"
+    COMMAND "${GLSLC}" --target-env=vulkan1.2 -O -mfmt=c ${ARGN}
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp"
     VERBATIM)
   set(compiled_shaders ${compiled_shaders} "${output}" PARENT_SCOPE)
 endfunction()
-compile_shared_shader(relocation_shared)
-compile_shared_shader(relocation_shared_small -DSMALL_SHARED_GROUP)
-compile_shared_shader(relocation_shared_compact -DSMALL_SHARED_GROUP -DSHORT_CURSOR)
+compile_variant(move4 relocation_memmove -DQUAD)
+compile_variant(chain4 relocation_chain -DQUAD)
+compile_variant(relocation_shared relocation_compressed -DSHARED_DAG)
+compile_variant(relocation_shared_small relocation_compressed -DSHARED_DAG -DSMALL_SHARED_GROUP)
+compile_variant(relocation_shared_compact relocation_compressed -DSHARED_DAG -DSMALL_SHARED_GROUP -DSHORT_CURSOR)
 
 add_library(relocation_vulkan STATIC
   ranges.cpp compressed_relocation.cpp compressed_relocation_program.cpp

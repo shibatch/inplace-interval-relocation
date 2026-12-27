@@ -5,6 +5,7 @@
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words {
     uint data[];
 };
+layout(buffer_reference, std430, buffer_reference_align = 16) coherent buffer Quad { uvec4 value; };
 layout(push_constant) uniform Rotation {
     Words values;
     Words heads;
@@ -44,6 +45,22 @@ uint add_mod(uint index, uint increment) {
         ? index - (args.words - increment) : index + increment;
 }
 void main() {
+    // Four consecutive cycle seeds stay adjacent because shift and words
+    // are multiples of cycles. Phase 2 requires complete aligned quartets.
+    if (args.phase == 2u) {
+        for (uint seed = gl_GlobalInvocationID.x; seed < args.cycles / 4u;
+             seed += gl_NumWorkGroups.x * gl_WorkGroupSize.x) {
+            uint index = seed * 4u;
+            uvec4 saved = Quad(uint64_t(args.values) + 4ul * index).value;
+            for (uint position = 1u; position < args.cycle_length; ++position) {
+                uint next = add_mod(index, args.shift);
+                Quad(uint64_t(args.values) + 4ul * index).value = Quad(uint64_t(args.values) + 4ul * next).value;
+                index = next;
+            }
+            Quad(uint64_t(args.values) + 4ul * index).value = saved;
+        }
+        return;
+    }
     if (args.chunks == 1u) {
         // Disjoint complete cycles need only one saved register per lane.
         for (uint seed = gl_GlobalInvocationID.x; seed < args.cycles;

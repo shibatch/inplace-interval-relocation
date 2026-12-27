@@ -18,6 +18,12 @@ inline constexpr vk::PipelineStageFlags transfer_stage = vk::PipelineStageFlagBi
 inline constexpr auto producer_stages =
     vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost;
 
+constexpr std::uint32_t move4_spv[] =
+#include "move4.inc"
+;
+constexpr std::uint32_t chain4_spv[] =
+#include "chain4.inc"
+;
 constexpr std::uint32_t wave_spv[] =
 #include "relocation_wave.inc"
 ;
@@ -338,6 +344,8 @@ const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t specializa
     return cached;
   const bool dag = shader == Shader::dag || shader == Shader::direct;
   std::span<const std::uint32_t> code = dag ? std::span<const std::uint32_t>(dag_spv)
+      : shader == Shader::move4 ? std::span<const std::uint32_t>(move4_spv)
+      : shader == Shader::chain4 ? std::span<const std::uint32_t>(chain4_spv)
       : wave ? std::span<const std::uint32_t>(wave_spv)
       : cooperative ? std::span<const std::uint32_t>(cooperative_spv)
       : variant == SharedVariant::compact ? std::span<const std::uint32_t>(compact_shared_spv)
@@ -347,7 +355,8 @@ const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t specializa
       : shader == Shader::chain ? std::span<const std::uint32_t>(chain_spv)
       : std::span<const std::uint32_t>(rotate_spv);
   const auto module = device_->createShaderModuleUnique({{}, code.size_bytes(), code.data()});
-  const auto bytes = shader == Shader::chain ? 128u : shader == Shader::rotate ? 64u : 56u;
+  const auto bytes = (shader == Shader::chain || shader == Shader::chain4) ? 128u
+      : shader == Shader::rotate ? 64u : 56u;
   const vk::PushConstantRange push(vk::ShaderStageFlagBits::eCompute, 0, bytes);
   cached.layout = device_->createPipelineLayoutUnique({{}, {}, push});
   const std::uint32_t constant = (shared || cooperative) ? specialization_value : std::uint32_t(shader == Shader::direct);

@@ -63,8 +63,10 @@ struct Builder {
   // conservative test also cuts dependencies on reused scratch slots.
   void chain(std::span<const Index> bands, Index bytes, bool rotation) {
     const Index words = bytes / 4;
-    // The wave shader copies one aligned uvec4 or one scalar per lane.
-    const bool vectorized = wave && ((bands[0] | bands[1]) & 15) == 0;
+    // Each chain lane owns the same offset in every band. Only the
+    // independent wave shader can also handle an incomplete last vector.
+    const bool vectorized = (wave || words % 4 == 0) &&
+        std::ranges::all_of(bands, [](Index address) { return address % 16 == 0; });
     const Index lanes = vectorized ? (words + 3) / 4 : words;
     const Index tiles = (lanes + options.lanes - 1) / options.lanes;
     if (groups + tiles > UINT32_MAX || rotating != rotation)
@@ -82,8 +84,9 @@ struct Builder {
     rotating = rotation;
     // low byte = store count, bit 8 distinguishes simultaneous rotation
     // from a sequential chain that may return to its first destination.
-    descriptors.insert(descriptors.end(), {groups, narrow(words), narrow(out.data.size()),
-                                           (bands.size() - 1) | (rotation ? 256u : 0u)});
+    // Bit 9 selects four words per lane for an aligned chain.
+    const auto flags = (bands.size() - 1) | (rotation ? 256u : 0u) | (vectorized ? 512u : 0u);
+    descriptors.insert(descriptors.end(), {groups, narrow(words), narrow(out.data.size()), flags});
     out.data.insert(out.data.end(), bands.begin(), bands.end());
     groups += tiles;
     out.counts.active_lanes += lanes;

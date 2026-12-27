@@ -6,6 +6,7 @@
 #include "compressed_relocation_program.hpp"
 #include "rotation.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <map>
 #include <stdexcept>
@@ -22,6 +23,11 @@ constexpr auto all_stages = compute | transfer;
 constexpr auto shader_access = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
 constexpr auto transfer_access = vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
 constexpr auto all_access = shader_access | transfer_access;
+
+// Keep enough independent offsets for untiled chains after reducing the
+// lane count fourfold. Narrower chains can lose more parallelism than they gain.
+constexpr Index min_vector_words = 65536;
+bool aligned16(Index address) { return address % 16 == 0; }
 
 struct MoveArguments {
   Index source, destination, scratch, words, delta, tile;
@@ -180,6 +186,23 @@ public:
     ++batch_.counts_.dispatches;
   }
 
+  Device::Shader move_shader(MoveArguments &args) const {
+    // Tiled moves retain their movement WG count. Untiled residue chains
+    // lost throughput on RTX, but wide shifts benefited on Intel Mesa.
+    if (!args.tile && (!owner_.split_driver_ || args.delta < min_vector_words))
+      return Device::Shader::move;
+    const bool saves = args.tile && args.tile < args.words;
+    if (!aligned16(args.source | args.destination | (saves ? args.scratch : 0)) ||
+        (args.words | args.delta | args.tile) % 4 != 0)
+      return Device::Shader::move;
+    // Scale all indices together to preserve the tile count, order and
+    // scratch extent. A single streaming tile has no external boundaries.
+    args.words /= 4;
+    args.delta /= 4;
+    args.tile /= 4;
+    return Device::Shader::move4;
+  }
+
   void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {}) {
     std::vector<vk::BufferCopy> regions;
     for (std::size_t i = 0; i < ops.size();) {
@@ -187,20 +210,26 @@ public:
       if (op.barrier)
         dependency();
       if (op.chain) {
-        const auto &args = chains[op.chain - 1];
-        dispatch(Device::Shader::chain, args, 1 + (args.words - 1) / 128);
+        auto args = chains[op.chain - 1];
+        const bool vectorized = args.words >= min_vector_words && args.words % 4 == 0 &&
+            std::all_of(args.address.begin(), args.address.begin() + args.count + 1, aligned16);
+        if (vectorized)
+          args.words /= 4;
+        dispatch(vectorized ? Device::Shader::chain4 : Device::Shader::chain,
+                 args, 1 + (args.words - 1) / 128);
         ++batch_.counts_.chain_dispatches;
       } else if (op.move) {
         auto args = *op.move;
+        const auto shader = move_shader(args);
         if (args.tile) {
           const auto boundaries = (args.words - 1) / args.tile;
-          dispatch(Device::Shader::move, args, 1 + (boundaries * args.delta - 1) / 128);
+          dispatch(shader, args, 1 + (boundaries * args.delta - 1) / 128);
           dependency();
           args.phase = 1;
-          dispatch(Device::Shader::move, args, boundaries + 1);
+          dispatch(shader, args, boundaries + 1);
           dependency(); // Another Move can reuse the same scratch prefix.
         } else {
-          dispatch(Device::Shader::move, args, 1 + (args.delta - 1) / 128);
+          dispatch(shader, args, 1 + (args.delta - 1) / 128);
         }
       } else {
         regions.clear();
@@ -243,7 +272,7 @@ public:
           node.virtuals, run.prefix, run.suffix, run.cuts});
     }
     const auto groups_offset = metadata.size() * sizeof(Index);
-    Index workers = 0, scratch_used = 0;
+    Index workers = 0, scratch_used = 0, logical_workers = 0;
     std::vector<Index> direct_addresses;
     direct_only = true;
     std::uint32_t groups = 0;
@@ -253,7 +282,7 @@ public:
         continue;
       if (plan.nodes.at(group.root).edges > UINT32_MAX)
         throw std::length_error("compressed relocation exceeds Vulkan chain extent");
-      workers += count;
+      logical_workers += count;
       const auto offset = direct_addresses.size();
       Index direct_count = 0;
       if (!p.shared_words && plan.uses_direct_cycle(group, p)) {
@@ -265,11 +294,18 @@ public:
       } else {
         direct_only = false;
       }
-      metadata.insert(metadata.end(), {workers, scratch_used, group.width, group.root, offset, direct_count});
+      // Direct cycles have one worker per offset and no saved boundaries.
+      // The low 32 bits index direct_addresses. Bit 32 selects uvec4 loads.
+      const bool vectorized = direct_count && group.width >= min_vector_words && group.width % 4 == 0 &&
+          std::all_of(direct_addresses.begin() + offset, direct_addresses.end(), aligned16);
+      const Index stride = vectorized ? 4 : 1;
+      workers += count / stride;
+      metadata.insert(metadata.end(), {workers, scratch_used, group.width / stride, group.root,
+                                       offset | (Index(vectorized) << 32), direct_count});
       scratch_used += plan.group_scratch(group, p);
       ++groups;
     }
-    if (workers != p.segments || scratch_used != p.scratch)
+    if (logical_workers != p.segments || scratch_used != p.scratch)
       throw std::logic_error("compressed relocation metadata differs from partition");
     if (direct_addresses.size() > UINT32_MAX)
       throw std::length_error("compressed relocation exceeds direct address index range");
@@ -303,7 +339,9 @@ public:
   }
 
   void rotate(VulkanRotationArguments args) {
-    const auto groups = vulkan_rotation_groups(args);
+    const bool vectorized = args.chunks == 1 && args.cycles >= min_vector_words &&
+                            args.cycles % 4 == 0 && aligned16(args.values);
+    const auto groups = vectorized ? (Index(args.cycles) + 511) / 512 : vulkan_rotation_groups(args);
     const auto x = std::min<Index>(groups, owner_.dispatch_limit_);
     const auto y = args.chunks == 1 ? 1 : 1 + (groups - 1) / x;
     if (y > owner_.dispatch_y_)
@@ -312,7 +350,7 @@ public:
       dispatch(Device::Shader::rotate, args, x, static_cast<std::uint32_t>(y));
       dependency();
     }
-    args.phase = 1;
+    args.phase = vectorized ? 2 : 1;
     dispatch(Device::Shader::rotate, args, x, static_cast<std::uint32_t>(y));
   }
 };
@@ -490,7 +528,8 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
         // in dependency order using shared stripes, without external cuts.
         args.tile = step.words;
         args.phase = 1;
-        encoder.dispatch(Shader::move, args, 1);
+        const auto shader = encoder.move_shader(args);
+        encoder.dispatch(shader, args, 1);
       } else {
         op.move = args;
         encoder.copies(std::span(&op, 1), {});

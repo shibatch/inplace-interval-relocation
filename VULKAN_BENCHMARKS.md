@@ -2,6 +2,27 @@
 
 The [Vulkan sample](vulkan/README.md) describes the build, API, device requirements, and reproduction commands. These measurements use the standalone port of Vulformer [PR #512](https://github.com/shibatch/vulformer/pull/512).
 
+## Vector transfers
+
+The [recorder](vulkan/README.md#vector-transfers) now combines four adjacent words when the addresses, dependency order and available parallelism permit it. The table shows **GPU time in ms** before and after this change. Both versions include the dedicated reverse wave shader. Each entry is a median of three warm runs. The grant is 1 MiB except where marked zero. All corresponding write counts and movement command counts matched.
+
+| Layout | Recorder | RTX 5060 Ti | Arc A770 |
+| --- | --- | ---: | ---: |
+| Equal swap | Auto | 0.888 → 0.696 | 3.583 → 1.033 |
+| Equal swap | Rotate | 0.670 → 0.670 | 1.075 → 0.695 |
+| Equal swap | Bands | 0.685 → 0.682 | 2.441 → 0.745 |
+| Aligned 1024 | Bands | 0.753 → 0.678 | 3.039 → 1.192 |
+| Aligned 1024 | Uniform | 1.274 → 1.216 | 3.336 → 1.563 |
+| Right shift 256 B | Auto | 0.249 → 0.231 | 1.061 → 0.491 |
+| Left shift 256 B | Auto | 0.346 → 0.333 | 1.061 → 0.490 |
+| Right shift 256 B, zero | Bands | 16.783 → 8.473 | 80.870 → 23.062 |
+| Left shift 256 B, zero | Bands | 20.427 → 9.400 | 80.805 → 22.980 |
+| Left shift 1 MiB | Auto | 0.323 → 0.317 | 0.670 → 0.383 |
+
+Vectorizing every untiled shift reduced the number of independent lanes too far on RTX. For a 4 KiB right shift without scratch, GPU time increased from 3.799 to 4.410 ms in a five-repeat test. The recorder keeps scalar residue chains on RTX. On Intel Mesa it enables vector residue chains for wide shifts. A separate five-repeat Bands check on Fibonacci swap showed little change (0.679 → 0.682 ms on RTX and 2.219 → 2.223 ms on Arc). Its workgroup count stayed at 62,165.
+
+The main and cooperative tables refresh Equal swap and both directions of the 256 B and 1 MiB shifts. The cooperative suite also refreshes Skew swap, Single cycle, all Aligned permutations and the zero-grant shifts. Other entries retain their earlier timings, including the original Vulformer comparison.
+
 ## Environment and protocol
 
 - NVIDIA GeForce RTX 5060 Ti, NVIDIA driver 595.112.07, Vulkan 1.4.329, 64-bit timestamps.
@@ -36,14 +57,14 @@ The summary shows median **total** time and Auto total write amplification. Expa
 
 | GPU | Layout | Auto route | Auto (ms) | DAG (ms) | Full (ms) | Auto WA |
 | --- | --- | --- | --- | --- | --- | --- |
-| RTX 5060 Ti | Equal swap | dag | 1.362 | 1.346 | 1.626 | 1.000000 |
+| RTX 5060 Ti | Equal swap | dag | 1.152 | 1.149 | 1.641 | 1.000000 |
 | RTX 5060 Ti | Fibonacci swap | reuse | 1.111 | 49.007 | 3.355 | 1.634295 |
 | RTX 5060 Ti | Coprime rotation | snapshot | 0.376 | 2.037 | 0.744 | 1.500000 |
 | RTX 5060 Ti | Random 1024 | reuse | 53.879 | 6,077.818 | 50.612 | 1.461504 |
 | RTX 5060 Ti | Capture-254 | waves | 33.396 | 7,302.630 | 46.014 | 1.000000 |
 | RTX 5060 Ti | Capture-261 | waves | 24.122 | 4,502.614 | 45.197 | 1.000000 |
 | RTX 5060 Ti | Capture-109 | waves | 22.291 | 2,559.272 | 45.081 | 1.000000 |
-| Arc A770 | Equal swap | dag | 4.094 | 4.087 | 3.868 | 1.000000 |
+| Arc A770 | Equal swap | dag | 1.517 | 1.676 | 4.079 | 1.000000 |
 | Arc A770 | Fibonacci swap | reuse | 1.744 | 54.447 | 2.096 | 1.634295 |
 | Arc A770 | Coprime rotation | snapshot | 0.872 | 5.056 | 1.174 | 1.500000 |
 | Arc A770 | Random 1024 | reuse | 98.318 | 1,192.576 | 77.597 | 1.461504 |
@@ -98,12 +119,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Disjoint copy | dag / 1,048,576 B / 2.000 | dag | 3 | 0.004 | 0.001 | 0.360 | 0.490 | 0.497 | 0.497–0.497 | 110.434 | 0.905 | 0.904–0.914 |
 | Disjoint copy | Full / 33,554,432 B | full | 3 | 0.000 | 0.000 | 0.229 | 0.243 | 0.243 | 0.243–0.245 | 0.510 | 0.512 | 0.508–0.515 |
 | Disjoint copy | waves / 1,048,576 B / 2.000 | waves | 3 | 0.006 | 0.003 | 0.216 | 0.063 | 0.063 | 0.061–0.064 | 0.360 | 0.324 | 0.232–0.331 |
-| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.397 | 0.879 | 0.888 | 0.884–0.908 | 17.364 | 1.362 | 1.349–1.387 |
-| Equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.393 | 0.907 | 0.891 | 0.890–0.898 | 1.366 | 1.346 | 1.345–1.353 |
-| Equal swap | Full / 134,217,728 B | full | 3 | 0.000 | 0.000 | 0.232 | 1.385 | 1.353 | 1.329–1.356 | 1.657 | 1.626 | 1.599–1.627 |
-| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.238 | 0.668 | 0.670 | 0.668–0.671 | 28.658 | 0.946 | 0.946–0.950 |
-| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.011 | 0.310 | 0.668 | 0.667 | 0.664–0.668 | 1.046 | 1.036 | 1.036–1.042 |
-| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.014 | 0.318 | 0.671 | 0.670 | 0.668–0.670 | 18.482 | 1.048 | 1.045–1.059 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.393 | 0.680 | 0.696 | 0.693–0.699 | 19.878 | 1.152 | 1.136–1.181 |
+| Equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.391 | 0.697 | 0.698 | 0.687–0.698 | 1.138 | 1.149 | 1.131–1.156 |
+| Equal swap | Full / 134,217,728 B | full | 3 | 0.000 | 0.000 | 0.239 | 1.359 | 1.360 | 1.355–1.377 | 1.662 | 1.641 | 1.627–1.671 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.253 | 0.666 | 0.670 | 0.669–0.696 | 34.887 | 0.966 | 0.941–0.996 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.011 | 0.322 | 0.659 | 0.660 | 0.658–0.661 | 1.050 | 1.045 | 1.024–1.213 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.013 | 0.314 | 0.657 | 0.661 | 0.660–0.663 | 27.016 | 1.037 | 1.035–1.038 |
 | Fibonacci swap | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.011 | 0.030 | 0.327 | 0.692 | 0.696 | 0.694–0.696 | 1.096 | 1.111 | 1.106–1.137 |
 | Fibonacci swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.011 | 0.004 | 0.457 | 48.311 | 48.344 | 48.328–48.401 | 149.520 | 49.007 | 48.927–49.265 |
 | Fibonacci swap | Full / 96,631,268 B | full | 3 | 0.000 | 0.000 | 0.295 | 3.011 | 3.012 | 3.011–3.012 | 3.225 | 3.355 | 3.348–3.355 |
@@ -114,12 +135,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Gaps 64 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.142 | 0.224 | 0.658 | 108.924 | 109.001 | 108.919–109.026 | 110.081 | 110.145 | 110.086–110.187 |
 | Gaps 64 | Full / 148,443,804 B | full | 3 | 0.000 | 0.000 | 0.348 | 4.405 | 4.404 | 4.401–4.404 | 4.763 | 4.800 | 4.770–4.835 |
 | Gaps 64 | waves / 1,048,576 B / 2.000 | dag | 3 | 0.143 | 6.013 | 0.664 | 108.882 | 108.960 | 108.930–108.975 | 217.551 | 116.070 | 115.864–116.193 |
-| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.272 | 0.319 | 0.323 | 0.323–0.325 | 29.862 | 0.652 | 0.645–0.655 |
-| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.001 | 0.458 | 3.388 | 3.399 | 3.398–3.402 | 113.872 | 3.921 | 3.898–3.931 |
-| Left shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.283 | 0.672 | 0.669 | 0.663–0.671 | 1.006 | 0.992 | 0.983–1.017 |
-| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.228 | 0.343 | 0.346 | 0.346–0.349 | 38.723 | 0.623 | 0.620–0.633 |
-| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.416 | 2.984 | 2.987 | 2.977–2.992 | 104.763 | 3.459 | 3.443–3.476 |
-| Left shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.230 | 0.662 | 0.668 | 0.664–0.699 | 0.933 | 0.937 | 0.933–0.968 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.265 | 0.310 | 0.317 | 0.316–0.318 | 30.004 | 0.631 | 0.630–0.644 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.422 | 3.419 | 3.413 | 3.407–3.423 | 122.281 | 3.889 | 3.883–3.904 |
+| Left shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.270 | 0.668 | 0.679 | 0.674–0.707 | 0.997 | 1.005 | 0.994–1.008 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.236 | 0.332 | 0.333 | 0.332–0.334 | 40.905 | 0.624 | 0.618–0.625 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.409 | 2.977 | 2.991 | 2.976–2.998 | 111.291 | 3.460 | 3.425–3.462 |
+| Left shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.237 | 0.667 | 0.663 | 0.660–0.665 | 0.935 | 0.941 | 0.937–0.946 |
 | Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.228 | 0.322 | 0.325 | 0.323–0.327 | 38.762 | 0.608 | 0.600–0.612 |
 | Left shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.401 | 3.002 | 3.002 | 3.000–3.008 | 104.645 | 3.461 | 3.448–3.496 |
 | Left shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.225 | 0.661 | 0.664 | 0.661–0.668 | 0.945 | 0.926 | 0.921–0.931 |
@@ -150,12 +171,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Random 64 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.036 | 0.144 | 0.342 | 0.249 | 0.247 | 0.245–0.247 | 17.861 | 0.821 | 0.808–0.852 |
 | Random 64 seed 512 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.033 | 0.050 | 0.378 | 1.850 | 1.861 | 1.853–1.863 | 103.614 | 2.390 | 2.361–2.391 |
 | Random 64 seed 512 | Full / 5,617,308 B | full | 3 | 0.000 | 0.000 | 0.245 | 0.182 | 0.178 | 0.177–0.179 | 0.504 | 0.474 | 0.457–0.479 |
-| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.267 | 0.309 | 0.307 | 0.306–0.308 | 38.688 | 0.633 | 0.630–0.649 |
-| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.423 | 3.750 | 3.753 | 3.748–3.762 | 105.519 | 4.242 | 4.239–4.263 |
-| Right shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.268 | 0.673 | 0.669 | 0.667–0.673 | 1.106 | 0.984 | 0.981–0.984 |
-| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.237 | 0.250 | 0.249 | 0.249–0.251 | 29.633 | 0.534 | 0.532–0.571 |
-| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.399 | 3.571 | 3.560 | 3.560–3.586 | 113.058 | 4.021 | 4.012–4.046 |
-| Right shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.235 | 0.669 | 0.666 | 0.663–0.691 | 0.940 | 0.938 | 0.936–0.986 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.271 | 0.303 | 0.301 | 0.299–0.301 | 39.513 | 0.627 | 0.622–0.642 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.434 | 3.775 | 3.786 | 3.781–3.801 | 113.140 | 4.284 | 4.250–4.303 |
+| Right shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.268 | 0.669 | 0.676 | 0.675–0.676 | 0.986 | 0.983 | 0.973–0.997 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.241 | 0.230 | 0.231 | 0.230–0.231 | 31.771 | 0.524 | 0.509–0.573 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.402 | 3.591 | 3.601 | 3.597–3.602 | 121.987 | 4.060 | 4.042–4.110 |
+| Right shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.233 | 0.672 | 0.669 | 0.663–0.669 | 0.985 | 0.935 | 0.934–0.943 |
 | Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.226 | 0.319 | 0.323 | 0.322–0.328 | 29.638 | 0.599 | 0.596–0.601 |
 | Right shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.384 | 3.591 | 3.593 | 3.585–3.601 | 114.682 | 4.033 | 4.033–4.039 |
 | Right shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.230 | 0.665 | 0.666 | 0.666–0.668 | 0.977 | 0.940 | 0.934–0.944 |
@@ -212,12 +233,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Disjoint copy | dag / 1,048,576 B / 2.000 | 0.014 | 0.004–0.005 | 0.001 | 0.001–0.001 | 109.838 | 0.355–0.368 |
 | Disjoint copy | Full / 33,554,432 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.231 | 0.226–0.230 |
 | Disjoint copy | waves / 1,048,576 B / 2.000 | 0.006 | 0.005–0.006 | 0.003 | 0.002–0.003 | 0.245 | 0.125–0.223 |
-| Equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.001 | 0.001–0.001 | 16.403 | 0.393–0.440 |
-| Equal swap | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.001 | 0.001–0.001 | 0.407 | 0.393–0.394 |
-| Equal swap | Full / 134,217,728 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.232 | 0.229–0.235 |
-| Equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 27.917 | 0.236–0.239 |
-| Equal swap | snapshot / 1,048,576 B / 2.000 | 0.006 | 0.006–0.008 | 0.012 | 0.011–0.012 | 0.319 | 0.309–0.313 |
-| Equal swap | reuse / 1,048,576 B / 2.000 | 0.007 | 0.006–0.012 | 0.013 | 0.013–0.014 | 17.709 | 0.311–0.320 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.001 | 0.001–0.002 | 19.092 | 0.383–0.425 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 0.006 | 0.007–0.007 | 0.001 | 0.001–0.001 | 0.389 | 0.379–0.395 |
+| Equal swap | Full / 134,217,728 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.264 | 0.228–0.253 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 34.095 | 0.232–0.260 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.012 | 0.011–0.012 | 0.329 | 0.304–0.497 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.013 | 0.013–0.014 | 26.232 | 0.308–0.315 |
 | Fibonacci swap | auto / 1,048,576 B / 2.000 | 0.011 | 0.011–0.011 | 0.029 | 0.029–0.030 | 0.319 | 0.325–0.350 |
 | Fibonacci swap | dag / 1,048,576 B / 2.000 | 0.011 | 0.011–0.012 | 0.004 | 0.004–0.004 | 101.035 | 0.454–0.457 |
 | Fibonacci swap | Full / 96,631,268 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.165 | 0.292–0.295 |
@@ -228,12 +249,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Gaps 64 | dag / 1,048,576 B / 2.000 | 0.142 | 0.142–0.143 | 0.224 | 0.224–0.231 | 0.683 | 0.657–0.674 |
 | Gaps 64 | Full / 148,443,804 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.308 | 0.319–0.372 |
 | Gaps 64 | waves / 1,048,576 B / 2.000 | 0.354 | 0.140–0.144 | 5.969 | 5.999–6.230 | 101.709 | 0.653–0.666 |
-| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.008 | 0.007–0.008 | 0.004 | 0.004–0.004 | 29.464 | 0.264–0.274 |
-| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.013 | 0.007–0.008 | 0.001 | 0.001–0.002 | 110.370 | 0.431–0.468 |
-| Left shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.289 | 0.269–0.305 |
-| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.004 | 0.004–0.005 | 38.285 | 0.224–0.230 |
-| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.002 | 0.002–0.002 | 101.676 | 0.413–0.425 |
-| Left shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.231 | 0.228–0.233 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.006–0.009 | 0.004 | 0.004–0.005 | 29.613 | 0.256–0.270 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.012 | 0.007–0.008 | 0.001 | 0.001–0.001 | 118.744 | 0.410–0.427 |
+| Left shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.284 | 0.255–0.273 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0.014 | 0.007–0.007 | 0.004 | 0.004–0.004 | 40.448 | 0.234–0.237 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.002–0.003 | 108.219 | 0.396–0.411 |
+| Left shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.231 | 0.230–0.237 |
 | Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.005 | 38.343 | 0.228–0.239 |
 | Left shift 4096 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.005–0.008 | 0.002 | 0.002–0.002 | 101.548 | 0.397–0.434 |
 | Left shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.242 | 0.223–0.231 |
@@ -264,12 +285,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 0.157 | 0.033–0.037 | 0.160 | 0.132–0.149 | 17.222 | 0.341–0.364 |
 | Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 0.055 | 0.032–0.049 | 0.048 | 0.050–0.053 | 101.590 | 0.364–0.400 |
 | Random 64 seed 512 | Full / 5,617,308 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.270 | 0.229–0.251 |
-| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.018 | 0.007–0.008 | 0.004 | 0.004–0.004 | 38.271 | 0.266–0.278 |
-| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.006 | 0.007–0.008 | 0.002 | 0.002–0.007 | 101.683 | 0.421–0.438 |
-| Right shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.314 | 0.268–0.270 |
-| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0.008 | 0.007–0.012 | 0.013 | 0.004–0.004 | 29.291 | 0.233–0.265 |
-| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0.009 | 0.007–0.009 | 0.002 | 0.002–0.002 | 109.386 | 0.396–0.405 |
-| Right shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.234 | 0.232–0.257 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.006–0.013 | 0.004 | 0.004–0.007 | 39.121 | 0.267–0.273 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.006–0.010 | 0.001 | 0.001–0.002 | 109.254 | 0.391–0.456 |
+| Right shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.273 | 0.261–0.271 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.006–0.009 | 0.003 | 0.004–0.006 | 31.431 | 0.225–0.290 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0.014 | 0.004–0.009 | 0.002 | 0.002–0.002 | 118.276 | 0.384–0.447 |
+| Right shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.230 | 0.228–0.236 |
 | Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.003–0.004 | 29.236 | 0.221–0.227 |
 | Right shift 4096 B | dag / 1,048,576 B / 2.000 | 0.016 | 0.007–0.008 | 0.002 | 0.002–0.002 | 110.979 | 0.382–0.389 |
 | Right shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.273 | 0.227–0.232 |
@@ -668,12 +689,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Disjoint copy | dag / 1,048,576 B / 2.000 | dag | 3 | 0.005 | 0.001 | 0.057 | 6.599 | 6.596 | 6.595–6.602 | 8.508 | 7.061 | 7.040–7.064 |
 | Disjoint copy | Full / 33,554,432 B | full | 3 | 0.000 | 0.000 | 0.022 | 0.708 | 0.715 | 0.700–0.731 | 1.066 | 1.072 | 1.056–1.100 |
 | Disjoint copy | waves / 1,048,576 B / 2.000 | waves | 3 | 0.006 | 0.003 | 0.021 | 0.250 | 0.260 | 0.250–0.269 | 0.614 | 0.619 | 0.606–0.633 |
-| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.089 | 3.582 | 3.583 | 3.583–3.583 | 4.207 | 4.094 | 4.092–4.100 |
-| Equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.089 | 3.584 | 3.583 | 3.583–3.584 | 4.092 | 4.087 | 4.086–4.093 |
-| Equal swap | Full / 134,217,728 B | full | 3 | 0.000 | 0.000 | 0.046 | 3.592 | 3.474 | 3.445–3.542 | 3.986 | 3.868 | 3.845–3.940 |
-| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.043 | 1.074 | 1.075 | 1.074–1.076 | 1.642 | 1.475 | 1.471–1.496 |
-| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.011 | 0.086 | 2.976 | 2.984 | 2.981–2.988 | 3.437 | 3.444 | 3.442–3.451 |
-| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.013 | 0.089 | 2.989 | 2.988 | 2.986–2.990 | 3.642 | 3.462 | 3.460–3.523 |
+| Equal swap | auto / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.089 | 0.679 | 1.033 | 1.032–1.042 | 1.529 | 1.517 | 1.512–1.660 |
+| Equal swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.004 | 0.001 | 0.098 | 0.768 | 1.037 | 1.033–1.038 | 1.446 | 1.676 | 1.667–1.690 |
+| Equal swap | Full / 134,217,728 B | full | 3 | 0.000 | 0.000 | 0.046 | 3.772 | 3.615 | 3.506–3.673 | 4.255 | 4.079 | 3.898–4.283 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | rotate | 3 | 0.000 | 0.000 | 0.037 | 0.695 | 0.695 | 0.694–0.718 | 1.314 | 1.201 | 1.082–1.265 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.012 | 0.081 | 1.117 | 1.206 | 1.166–1.207 | 1.554 | 1.805 | 1.598–1.865 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | snapshot | 3 | 0.007 | 0.013 | 0.084 | 0.800 | 1.170 | 1.167–1.172 | 1.417 | 1.673 | 1.666–1.799 |
 | Fibonacci swap | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.010 | 0.025 | 0.086 | 1.302 | 1.301 | 1.297–1.676 | 1.842 | 1.744 | 1.694–2.133 |
 | Fibonacci swap | dag / 1,048,576 B / 2.000 | dag | 3 | 0.011 | 0.004 | 0.092 | 57.299 | 53.638 | 49.793–58.165 | 59.530 | 54.447 | 50.601–59.092 |
 | Fibonacci swap | Full / 96,631,268 B | full | 3 | 0.000 | 0.000 | 0.051 | 2.241 | 1.712 | 1.387–2.229 | 2.638 | 2.096 | 1.733–2.620 |
@@ -684,12 +705,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Gaps 64 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.157 | 0.225 | 0.542 | 95.516 | 151.516 | 114.282–170.510 | 96.933 | 153.072 | 115.695–173.361 |
 | Gaps 64 | Full / 148,443,804 B | full | 3 | 0.000 | 0.000 | 0.307 | 3.752 | 4.491 | 3.855–5.142 | 4.289 | 5.171 | 4.460–6.032 |
 | Gaps 64 | waves / 1,048,576 B / 2.000 | dag | 3 | 0.610 | 5.960 | 0.947 | 98.392 | 220.517 | 116.122–223.528 | 106.959 | 228.928 | 123.478–231.763 |
-| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.005 | 0.043 | 0.676 | 0.670 | 0.667–0.674 | 1.293 | 1.080 | 1.063–1.307 |
-| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.001 | 0.080 | 4.183 | 4.196 | 4.179–4.202 | 6.417 | 4.711 | 4.687–4.972 |
-| Left shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.043 | 1.768 | 1.827 | 1.783–1.829 | 2.155 | 2.244 | 2.216–2.256 |
-| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.006 | 0.004 | 0.043 | 1.063 | 1.061 | 1.060–1.065 | 1.704 | 1.466 | 1.448–1.546 |
-| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.006 | 0.002 | 0.090 | 3.442 | 3.443 | 3.435–3.453 | 5.365 | 3.958 | 3.956–3.963 |
-| Left shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.044 | 1.855 | 1.801 | 1.735–1.860 | 2.251 | 2.186 | 2.101–2.240 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.048 | 0.390 | 0.383 | 0.381–0.394 | 1.010 | 0.803 | 0.796–0.892 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.001 | 0.089 | 5.160 | 5.165 | 5.124–5.284 | 7.426 | 5.714 | 5.631–5.789 |
+| Left shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.040 | 1.795 | 1.771 | 1.757–1.797 | 2.186 | 2.129 | 2.126–2.258 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.005 | 0.004 | 0.036 | 0.515 | 0.490 | 0.487–0.514 | 1.149 | 0.906 | 0.894–1.048 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.078 | 4.056 | 4.077 | 4.045–4.090 | 5.960 | 4.608 | 4.513–4.684 |
+| Left shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.039 | 1.818 | 1.847 | 1.845–1.895 | 2.400 | 2.242 | 2.217–2.314 |
 | Left shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.038 | 1.651 | 1.650 | 1.645–1.694 | 2.285 | 2.062 | 2.050–2.099 |
 | Left shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.096 | 3.457 | 3.443 | 3.433–3.452 | 5.371 | 3.956 | 3.954–3.961 |
 | Left shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.042 | 1.719 | 1.781 | 1.777–1.801 | 2.194 | 2.164 | 2.160–2.513 |
@@ -720,12 +741,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Random 64 seed 512 | auto / 1,048,576 B / 2.000 | reuse | 3 | 0.038 | 0.131 | 0.175 | 1.337 | 1.337 | 1.336–1.413 | 2.864 | 2.078 | 2.068–2.116 |
 | Random 64 seed 512 | dag / 1,048,576 B / 2.000 | dag | 3 | 0.036 | 0.047 | 0.323 | 13.343 | 14.144 | 13.569–14.153 | 15.351 | 14.943 | 14.354–15.072 |
 | Random 64 seed 512 | Full / 5,617,308 B | full | 3 | 0.000 | 0.000 | 0.174 | 0.656 | 0.901 | 0.695–0.902 | 1.442 | 1.498 | 1.222–1.548 |
-| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.038 | 0.679 | 0.668 | 0.666–0.672 | 1.292 | 1.230 | 1.144–1.348 |
-| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.002 | 0.079 | 4.139 | 4.126 | 4.123–4.130 | 6.080 | 4.722 | 4.620–4.848 |
-| Right shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.038 | 1.794 | 1.795 | 1.746–1.810 | 2.376 | 2.283 | 2.227–2.842 |
-| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.044 | 1.066 | 1.061 | 1.059–1.063 | 1.621 | 1.468 | 1.463–1.537 |
-| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.088 | 3.444 | 3.458 | 3.444–3.464 | 5.575 | 3.965 | 3.951–3.972 |
-| Right shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.049 | 1.815 | 1.835 | 1.755–1.859 | 2.197 | 2.228 | 2.125–2.236 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.043 | 0.406 | 0.383 | 0.379–0.388 | 1.168 | 0.862 | 0.859–0.964 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.008 | 0.001 | 0.079 | 5.003 | 5.029 | 5.025–5.206 | 6.977 | 5.717 | 5.518–5.850 |
+| Right shift 1048576 B | Full / 68,157,440 B | full | 3 | 0.000 | 0.000 | 0.039 | 1.807 | 1.835 | 1.809–1.899 | 2.174 | 2.258 | 2.254–2.336 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.007 | 0.004 | 0.032 | 0.490 | 0.491 | 0.490–0.494 | 1.015 | 0.978 | 0.975–1.143 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.093 | 4.131 | 4.133 | 4.122–4.332 | 6.457 | 4.787 | 4.751–4.961 |
+| Right shift 256 B | Full / 67,109,120 B | full | 3 | 0.000 | 0.000 | 0.035 | 1.774 | 1.831 | 1.809–1.916 | 2.167 | 2.282 | 2.176–2.305 |
 | Right shift 4096 B | auto / 1,048,576 B / 2.000 | waves | 3 | 0.008 | 0.004 | 0.044 | 1.705 | 1.700 | 1.660–1.708 | 2.253 | 2.107 | 2.062–2.123 |
 | Right shift 4096 B | dag / 1,048,576 B / 2.000 | dag | 3 | 0.007 | 0.002 | 0.082 | 3.440 | 3.442 | 3.438–3.443 | 5.424 | 3.942 | 3.942–3.946 |
 | Right shift 4096 B | Full / 67,112,960 B | full | 3 | 0.000 | 0.000 | 0.044 | 1.781 | 1.831 | 1.758–1.884 | 2.155 | 2.220 | 2.138–2.361 |
@@ -782,12 +803,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Disjoint copy | dag / 1,048,576 B / 2.000 | 0.015 | 0.005–0.005 | 0.001 | 0.000–0.001 | 1.093 | 0.055–0.061 |
 | Disjoint copy | Full / 33,554,432 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.027 | 0.022–0.023 |
 | Disjoint copy | waves / 1,048,576 B / 2.000 | 0.006 | 0.005–0.007 | 0.004 | 0.003–0.003 | 0.021 | 0.021–0.024 |
-| Equal swap | auto / 1,048,576 B / 2.000 | 0.014 | 0.007–0.007 | 0.001 | 0.001–0.002 | 0.197 | 0.085–0.091 |
-| Equal swap | dag / 1,048,576 B / 2.000 | 0.008 | 0.007–0.007 | 0.001 | 0.001–0.001 | 0.090 | 0.088–0.089 |
-| Equal swap | Full / 134,217,728 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.045–0.046 |
-| Equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.209 | 0.043–0.047 |
-| Equal swap | snapshot / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.011 | 0.011–0.012 | 0.086 | 0.084–0.090 |
-| Equal swap | reuse / 1,048,576 B / 2.000 | 0.022 | 0.007–0.007 | 0.013 | 0.012–0.013 | 0.252 | 0.088–0.089 |
+| Equal swap | auto / 1,048,576 B / 2.000 | 0.012 | 0.007–0.008 | 0.002 | 0.001–0.002 | 0.328 | 0.070–0.098 |
+| Equal swap | dag / 1,048,576 B / 2.000 | 0.013 | 0.004–0.008 | 0.001 | 0.001–0.001 | 0.137 | 0.091–0.108 |
+| Equal swap | Full / 134,217,728 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.040–0.047 |
+| Equal swap | rotate / 1,048,576 B / 2.000 | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.199 | 0.037–0.045 |
+| Equal swap | snapshot / 1,048,576 B / 2.000 | 0.007 | 0.007–0.009 | 0.011 | 0.011–0.012 | 0.071 | 0.076–0.096 |
+| Equal swap | reuse / 1,048,576 B / 2.000 | 0.017 | 0.004–0.010 | 0.015 | 0.012–0.017 | 0.315 | 0.083–0.127 |
 | Fibonacci swap | auto / 1,048,576 B / 2.000 | 0.010 | 0.009–0.010 | 0.025 | 0.025–0.026 | 0.171 | 0.086–0.087 |
 | Fibonacci swap | dag / 1,048,576 B / 2.000 | 0.010 | 0.010–0.011 | 0.004 | 0.004–0.004 | 1.145 | 0.091–0.094 |
 | Fibonacci swap | Full / 96,631,268 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.049 | 0.049–0.052 |
@@ -798,12 +819,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Gaps 64 | dag / 1,048,576 B / 2.000 | 0.241 | 0.139–0.609 | 0.230 | 0.224–0.280 | 0.579 | 0.485–0.948 |
 | Gaps 64 | Full / 148,443,804 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.257 | 0.262–0.325 |
 | Gaps 64 | waves / 1,048,576 B / 2.000 | 0.511 | 0.157–0.740 | 5.920 | 5.935–6.038 | 1.463 | 0.462–0.951 |
-| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.005 | 0.004–0.005 | 0.181 | 0.037–0.045 |
-| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.009 | 0.007–0.008 | 0.002 | 0.001–0.001 | 1.165 | 0.077–0.084 |
-| Left shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.039–0.048 |
-| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0.009 | 0.006–0.007 | 0.012 | 0.004–0.004 | 0.274 | 0.032–0.045 |
-| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.006–0.007 | 0.002 | 0.002–0.002 | 1.073 | 0.089–0.090 |
-| Left shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.055 | 0.042–0.046 |
+| Left shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.009 | 0.007–0.010 | 0.005 | 0.004–0.005 | 0.176 | 0.046–0.056 |
+| Left shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.022 | 0.007–0.007 | 0.002 | 0.001–0.001 | 1.201 | 0.083–0.108 |
+| Left shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.040 | 0.039–0.043 |
+| Left shift 256 B | auto / 1,048,576 B / 2.000 | 0.006 | 0.004–0.007 | 0.002 | 0.003–0.004 | 0.263 | 0.031–0.037 |
+| Left shift 256 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.007 | 0.002 | 0.002–0.002 | 1.090 | 0.076–0.083 |
+| Left shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.052 | 0.037–0.042 |
 | Left shift 4096 B | auto / 1,048,576 B / 2.000 | 0.010 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.265 | 0.038–0.048 |
 | Left shift 4096 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.071 | 0.081–0.096 |
 | Left shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.054 | 0.040–0.045 |
@@ -834,12 +855,12 @@ The summary shows median **total** time and Auto total write amplification. Expa
 | Random 64 seed 512 | auto / 1,048,576 B / 2.000 | 0.199 | 0.035–0.043 | 0.163 | 0.131–0.135 | 0.330 | 0.171–0.176 |
 | Random 64 seed 512 | dag / 1,048,576 B / 2.000 | 0.051 | 0.035–0.058 | 0.047 | 0.047–0.048 | 1.063 | 0.319–0.333 |
 | Random 64 seed 512 | Full / 5,617,308 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.215 | 0.172–0.178 |
-| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.015 | 0.007–0.008 | 0.004 | 0.003–0.004 | 0.244 | 0.029–0.039 |
-| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.002 | 0.001–0.002 | 1.074 | 0.068–0.084 |
-| Right shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.038 | 0.038–0.042 |
-| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.179 | 0.043–0.046 |
-| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0.018 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.119 | 0.085–0.089 |
-| Right shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.045–0.053 |
+| Right shift 1048576 B | auto / 1,048,576 B / 2.000 | 0.016 | 0.004–0.008 | 0.004 | 0.003–0.005 | 0.274 | 0.043–0.046 |
+| Right shift 1048576 B | dag / 1,048,576 B / 2.000 | 0.009 | 0.005–0.008 | 0.001 | 0.001–0.002 | 1.160 | 0.069–0.082 |
+| Right shift 1048576 B | Full / 68,157,440 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.041 | 0.037–0.055 |
+| Right shift 256 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.162 | 0.031–0.043 |
+| Right shift 256 B | dag / 1,048,576 B / 2.000 | 0.015 | 0.007–0.009 | 0.001 | 0.002–0.002 | 1.178 | 0.070–0.116 |
+| Right shift 256 B | Full / 67,109,120 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.035 | 0.032–0.045 |
 | Right shift 4096 B | auto / 1,048,576 B / 2.000 | 0.007 | 0.007–0.008 | 0.004 | 0.004–0.004 | 0.188 | 0.040–0.052 |
 | Right shift 4096 B | dag / 1,048,576 B / 2.000 | 0.024 | 0.007–0.008 | 0.002 | 0.002–0.002 | 1.128 | 0.079–0.086 |
 | Right shift 4096 B | Full / 67,112,960 B | 0.000 | 0.000–0.000 | 0.000 | 0.000–0.000 | 0.043 | 0.039–0.048 |
@@ -2068,7 +2089,7 @@ The summary shows median **total** time and Auto total write amplification. Expa
 
 ## Observations
 
-Equal swap selects the short private-word cycle at unit WA and zero scratch on both devices. On the RTX, it finishes in 1.362 ms compared with 1.626 ms for Full. On the Arc, Full is slightly faster at 3.868 ms versus 4.094 ms for Auto. Full uses 128 MiB of scratch for this case. The separate Rotate kernel is also measured, as are the scratch-backed Snapshot and Reuse requests.
+Equal swap selects direct cycles at unit WA and zero scratch on both devices. Auto finishes in 1.152 ms on the RTX and 1.517 ms on the Arc. Full takes 1.641 ms and 4.079 ms respectively. Full uses 128 MiB of scratch for this case. The separate Rotate kernel is also measured, as are the scratch-backed Snapshot and Reuse requests.
 
 Fibonacci swap selects Reuse and uses about 1 MiB of peak scratch at 1.634295 total WA. Auto takes 1.111 ms on the RTX and 1.744 ms on the Arc, compared with 49.007 ms and 54.447 ms for direct DAG. The additional writes buy wider parallel copies across the compressed dependency chain.
 
@@ -2094,7 +2115,7 @@ The 1.000 WA cap gives a closed cycle no writes for saving boundaries. For the l
 
 The [cooperative recorder](vulkan/README.md#cooperative-execution) takes the same compressed plan and selected schedule as Auto. This comparison remeasures Auto alongside both alternatives. All three use a 1 MiB external grant and WA ceiling 2.000. The benchmark preallocates the grant outside the timer. Peak B shows the external payload space actually used. The address tables are counted separately as metadata. Their construction and allocation are included in recording time.
 
-- **Bands** combines independent interval chains into a dispatch. Workgroups share address lists and each lane rotates its own word offset using registers.
+- **Bands** combines independent interval chains into a dispatch. Workgroups share address lists and each lane rotates its own offset using registers.
 - **Uniform** uses the same batching and also tries to split a bounded final permutation into pieces of four words per lane. Each group stages internal heads in shared memory. External scratch holds only boundaries between groups for that permutation. A zero tail WG count means no uniform split was used.
 - Both default to 128 lanes in the cooperative shader. The expanded tables also compare 32 and 64 lanes with interval descriptors and 64 and 128 lanes with one word per lane on four layouts. The separate `dag` and `coop-dag` rows force the direct and shared DAG traversals respectively. A dash in the summary marks an omitted duplicate configuration for layouts that have no ordered tail.
 
@@ -2104,7 +2125,7 @@ On Random 1024 the cooperative recorder packs 4,856 rotations into five dispatch
 
 The 128-lane Uniform run splits the final permutation across 1,026 workgroups and uses 4,096 external bytes at WA 1.230548. Bands retains 916,640 external bytes at WA 1.230958. Uniform requires 4,717,512 metadata bytes versus 614,128 for Bands. On the RTX its recording time rises from 7.622 to 21.886 ms. The smaller scratch footprint is useful when storage matters, while Bands gives the lower end-to-end time here.
 
-The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versus Auto's 13.352 ms on Aligned 1024, but 1.229 ms versus 1.103 ms on Fibonacci swap.
+The benefit depends on layout and device. On the RTX, Bands takes 7.821 ms versus Auto's 13.808 ms on Aligned 1024, but 1.229 ms versus 1.103 ms on Fibonacci swap.
 
 #### Reverse wave copies
 
@@ -2129,8 +2150,8 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 
 | Layout | Route | Auto | Bands | Uniform | GPU auto | GPU bands | GPU uniform |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Equal swap | dag | 1.330 | 1.170 | — | 0.887 | 0.685 | — |
-| Skew swap | snapshot | 0.560 | 0.735 | 0.722 | 0.262 | 0.264 | 0.264 |
+| Equal swap | dag | 1.143 | 1.136 | — | 0.695 | 0.682 | — |
+| Skew swap | snapshot | 0.561 | 0.718 | 0.708 | 0.261 | 0.259 | 0.261 |
 | Near-equal swap | snapshot | 1.116 | 1.367 | 1.373 | 0.721 | 0.830 | 0.828 |
 | Fibonacci swap | reuse | 1.103 | 1.229 | 19.130 | 0.694 | 0.678 | 1.326 |
 | Three blocks | snapshot | 1.123 | 1.303 | 1.282 | 0.738 | 0.743 | 0.742 |
@@ -2141,20 +2162,20 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 | Gaps 64 | snapshot | 32.219 | 33.255 | 33.200 | 19.642 | 21.038 | 20.990 |
 | Coprime rotation | snapshot | 0.374 | 0.469 | 0.493 | 0.079 | 0.081 | 0.081 |
 | Disjoint copy | waves | 0.358 | 0.506 | — | 0.064 | 0.042 | — |
-| Single cycle | snapshot | 0.324 | 0.432 | 0.436 | 0.053 | 0.053 | 0.052 |
-| Right shift 256 B | waves | 0.524 | 0.529 | — | 0.249 | 0.251 | — |
-| Left shift 256 B | waves | 0.623 | 0.623 | — | 0.345 | 0.346 | — |
+| Single cycle | snapshot | 0.332 | 0.436 | 0.427 | 0.053 | 0.051 | 0.051 |
+| Right shift 256 B | waves | 0.512 | 0.509 | — | 0.234 | 0.233 | — |
+| Left shift 256 B | waves | 0.631 | 0.614 | — | 0.332 | 0.334 | — |
 | Right shift 4096 B | waves | 0.614 | 0.607 | — | 0.325 | 0.323 | — |
 | Left shift 4096 B | waves | 0.605 | 0.602 | — | 0.327 | 0.325 | — |
-| Right shift 1048576 B | waves | 0.636 | 0.627 | — | 0.308 | 0.308 | — |
-| Left shift 1048576 B | waves | 0.653 | 0.647 | — | 0.321 | 0.321 | — |
+| Right shift 1048576 B | waves | 0.609 | 0.622 | — | 0.300 | 0.301 | — |
+| Left shift 1048576 B | waves | 0.642 | 0.649 | — | 0.321 | 0.322 | — |
 | Random 64 seed 20261226 | reuse | 0.886 | 0.736 | 15.481 | 0.242 | 0.058 | 0.683 |
-| Aligned 256 seed 20261226 | reuse | 2.655 | 1.766 | 1.745 | 0.956 | 0.167 | 0.167 |
+| Aligned 256 seed 20261226 | reuse | 2.664 | 1.731 | 1.701 | 0.954 | 0.094 | 0.093 |
 | Random 64 seed 20261227 | snapshot | 0.690 | 0.659 | 0.640 | 0.165 | 0.042 | 0.042 |
-| Aligned 256 seed 20261227 | reuse | 2.580 | 1.842 | 14.187 | 0.897 | 0.161 | 0.626 |
+| Aligned 256 seed 20261227 | reuse | 2.589 | 1.688 | 15.719 | 0.891 | 0.085 | 0.574 |
 | Random 64 seed 512 | reuse | 0.884 | 0.734 | 16.332 | 0.244 | 0.058 | 0.664 |
-| Aligned 256 seed 512 | reuse | 2.621 | 1.852 | 14.665 | 0.929 | 0.160 | 0.585 |
-| Aligned 1024 | reuse | 13.352 | 7.836 | 19.166 | 5.832 | 0.753 | 1.274 |
+| Aligned 256 seed 512 | reuse | 2.628 | 1.816 | 15.702 | 0.923 | 0.094 | 0.542 |
+| Aligned 1024 | reuse | 13.808 | 7.821 | 19.484 | 5.799 | 0.678 | 1.216 |
 | Capture-254 | waves | 32.841 | 23.285 | — | 30.376 | 20.802 | — |
 | Capture-261 | waves | 23.796 | 22.832 | — | 21.734 | 20.795 | — |
 | Capture-109 | waves | 22.274 | 22.306 | — | 20.880 | 20.814 | — |
@@ -2164,11 +2185,11 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 
 | Layout | Profile | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Equal swap | auto | 0.007 | 0.001 | 0.389 | 0.887 | 0.885–0.895 | 25.932 | 1.330 | 1.328–1.341 |
-| Equal swap | coop-bands | 0.007 | 0.002 | 0.425 | 0.685 | 0.678–0.688 | 36.863 | 1.170 | 1.145–4.648 |
-| Skew swap | auto | 0.007 | 0.013 | 0.237 | 0.262 | 0.261–0.263 | 0.604 | 0.560 | 0.559–0.561 |
-| Skew swap | coop | 0.007 | 0.013 | 0.396 | 0.264 | 0.262–0.264 | 0.719 | 0.722 | 0.721–0.726 |
-| Skew swap | coop-bands | 0.008 | 0.012 | 0.414 | 0.264 | 0.262–0.265 | 73.562 | 0.735 | 0.727–0.753 |
+| Equal swap | auto | 0.007 | 0.001 | 0.393 | 0.695 | 0.694–0.696 | 28.124 | 1.143 | 1.138–1.145 |
+| Equal swap | coop-bands | 0.007 | 0.001 | 0.401 | 0.682 | 0.681–0.686 | 52.546 | 1.136 | 1.135–1.148 |
+| Skew swap | auto | 0.008 | 0.012 | 0.243 | 0.261 | 0.261–0.263 | 0.601 | 0.561 | 0.556–0.584 |
+| Skew swap | coop | 0.007 | 0.012 | 0.376 | 0.261 | 0.261–0.261 | 0.742 | 0.708 | 0.657–0.747 |
+| Skew swap | coop-bands | 0.008 | 0.013 | 0.394 | 0.259 | 0.252–0.260 | 90.121 | 0.718 | 0.700–0.729 |
 | Near-equal swap | auto | 0.007 | 0.026 | 0.311 | 0.721 | 0.721–0.722 | 9.655 | 1.116 | 1.112–1.179 |
 | Near-equal swap | coop | 0.007 | 0.026 | 0.445 | 0.828 | 0.827–0.832 | 1.390 | 1.373 | 1.367–1.477 |
 | Near-equal swap | coop-bands | 0.007 | 0.026 | 0.447 | 0.830 | 0.828–0.832 | 36.481 | 1.367 | 1.365–1.422 |
@@ -2214,46 +2235,46 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 | Coprime rotation | dag | 0.003 | 0.002 | 0.326 | 1.637 | 1.631–1.643 | 104.458 | 2.036 | 2.001–2.052 |
 | Disjoint copy | auto | 0.009 | 0.005 | 0.231 | 0.064 | 0.064–0.066 | 0.344 | 0.358 | 0.353–0.364 |
 | Disjoint copy | coop-bands | 0.007 | 0.004 | 0.408 | 0.042 | 0.042–0.042 | 27.505 | 0.506 | 0.464–0.525 |
-| Single cycle | auto | 0.004 | 0.008 | 0.216 | 0.053 | 0.052–0.053 | 0.407 | 0.324 | 0.313–0.333 |
-| Single cycle | coop | 0.004 | 0.008 | 0.326 | 0.052 | 0.052–0.055 | 72.775 | 0.436 | 0.417–0.437 |
-| Single cycle | coop-bands | 0.003 | 0.007 | 0.323 | 0.053 | 0.053–0.053 | 0.473 | 0.432 | 0.423–0.448 |
-| Right shift 256 B | auto | 0.007 | 0.004 | 0.227 | 0.249 | 0.249–0.251 | 0.531 | 0.524 | 0.523–0.534 |
-| Right shift 256 B | coop-bands | 0.008 | 0.004 | 0.228 | 0.251 | 0.249–0.261 | 38.504 | 0.529 | 0.526–0.535 |
-| Left shift 256 B | auto | 0.007 | 0.003 | 0.231 | 0.345 | 0.345–0.346 | 38.440 | 0.623 | 0.623–0.630 |
-| Left shift 256 B | coop-bands | 0.007 | 0.004 | 0.229 | 0.346 | 0.346–0.347 | 0.631 | 0.623 | 0.620–0.638 |
+| Single cycle | auto | 0.005 | 0.009 | 0.222 | 0.053 | 0.052–0.053 | 0.380 | 0.332 | 0.324–0.643 |
+| Single cycle | coop | 0.004 | 0.008 | 0.319 | 0.051 | 0.043–0.052 | 89.582 | 0.427 | 0.413–0.447 |
+| Single cycle | coop-bands | 0.004 | 0.009 | 0.330 | 0.051 | 0.042–0.052 | 0.528 | 0.436 | 0.426–0.455 |
+| Right shift 256 B | auto | 0.007 | 0.003 | 0.228 | 0.234 | 0.233–0.235 | 0.507 | 0.512 | 0.508–0.521 |
+| Right shift 256 B | coop-bands | 0.006 | 0.004 | 0.228 | 0.233 | 0.233–0.235 | 39.789 | 0.509 | 0.502–0.558 |
+| Left shift 256 B | auto | 0.007 | 0.004 | 0.253 | 0.332 | 0.332–0.332 | 40.458 | 0.631 | 0.606–0.796 |
+| Left shift 256 B | coop-bands | 0.007 | 0.004 | 0.229 | 0.334 | 0.333–0.335 | 0.613 | 0.614 | 0.611–0.615 |
 | Right shift 4096 B | auto | 0.007 | 0.004 | 0.239 | 0.325 | 0.321–0.326 | 38.249 | 0.614 | 0.596–0.625 |
 | Right shift 4096 B | coop-bands | 0.007 | 0.004 | 0.232 | 0.323 | 0.323–0.327 | 0.599 | 0.607 | 0.595–0.614 |
 | Left shift 4096 B | auto | 0.007 | 0.004 | 0.226 | 0.327 | 0.326–0.330 | 38.258 | 0.605 | 0.601–0.606 |
 | Left shift 4096 B | coop-bands | 0.008 | 0.004 | 0.227 | 0.325 | 0.325–0.325 | 0.613 | 0.602 | 0.601–0.638 |
-| Right shift 1048576 B | auto | 0.007 | 0.004 | 0.272 | 0.308 | 0.306–0.309 | 38.769 | 0.636 | 0.626–0.648 |
-| Right shift 1048576 B | coop-bands | 0.007 | 0.004 | 0.268 | 0.308 | 0.307–0.308 | 0.630 | 0.627 | 0.627–0.637 |
-| Left shift 1048576 B | auto | 0.008 | 0.004 | 0.272 | 0.321 | 0.317–0.322 | 0.647 | 0.653 | 0.651–0.653 |
-| Left shift 1048576 B | coop-bands | 0.007 | 0.003 | 0.270 | 0.321 | 0.321–0.323 | 39.180 | 0.647 | 0.647–0.655 |
+| Right shift 1048576 B | auto | 0.006 | 0.003 | 0.260 | 0.300 | 0.299–0.301 | 38.970 | 0.609 | 0.609–0.621 |
+| Right shift 1048576 B | coop-bands | 0.006 | 0.003 | 0.261 | 0.301 | 0.300–0.301 | 0.621 | 0.622 | 0.601–0.647 |
+| Left shift 1048576 B | auto | 0.007 | 0.004 | 0.267 | 0.321 | 0.321–0.322 | 0.660 | 0.642 | 0.640–0.644 |
+| Left shift 1048576 B | coop-bands | 0.007 | 0.004 | 0.269 | 0.322 | 0.322–0.323 | 39.830 | 0.649 | 0.642–0.653 |
 | Random 64 seed 20261226 | auto | 0.054 | 0.154 | 0.372 | 0.242 | 0.242–0.248 | 18.060 | 0.886 | 0.846–0.888 |
 | Random 64 seed 20261226 | coop | 0.042 | 0.148 | 14.548 | 0.683 | 0.679–0.686 | 14.935 | 15.481 | 14.857–15.550 |
 | Random 64 seed 20261226 | coop-bands | 0.046 | 0.149 | 0.421 | 0.058 | 0.058–0.059 | 35.373 | 0.736 | 0.718–0.749 |
-| Aligned 256 seed 20261226 | auto | 0.093 | 0.684 | 0.851 | 0.956 | 0.944–0.965 | 11.433 | 2.655 | 2.619–2.668 |
-| Aligned 256 seed 20261226 | coop | 0.087 | 0.670 | 0.770 | 0.167 | 0.166–0.168 | 1.826 | 1.745 | 1.744–1.764 |
-| Aligned 256 seed 20261226 | coop-bands | 0.088 | 0.680 | 0.769 | 0.167 | 0.166–0.167 | 75.011 | 1.766 | 1.756–1.774 |
+| Aligned 256 seed 20261226 | auto | 0.098 | 0.685 | 0.857 | 0.954 | 0.952–0.957 | 11.807 | 2.664 | 2.634–2.666 |
+| Aligned 256 seed 20261226 | coop | 0.091 | 0.688 | 0.790 | 0.093 | 0.080–0.094 | 1.759 | 1.701 | 1.691–1.888 |
+| Aligned 256 seed 20261226 | coop-bands | 0.097 | 0.705 | 0.780 | 0.094 | 0.082–0.096 | 91.019 | 1.731 | 1.699–1.773 |
 | Random 64 seed 20261227 | auto | 0.039 | 0.126 | 0.301 | 0.165 | 0.164–0.165 | 17.413 | 0.690 | 0.683–0.690 |
 | Random 64 seed 20261227 | coop | 0.038 | 0.125 | 0.379 | 0.042 | 0.040–0.042 | 0.714 | 0.640 | 0.636–0.658 |
 | Random 64 seed 20261227 | coop-bands | 0.038 | 0.128 | 0.401 | 0.042 | 0.041–0.049 | 35.432 | 0.659 | 0.652–0.660 |
-| Aligned 256 seed 20261227 | auto | 0.087 | 0.673 | 0.855 | 0.897 | 0.891–0.905 | 20.317 | 2.580 | 2.557–2.681 |
-| Aligned 256 seed 20261227 | coop | 0.100 | 0.679 | 12.708 | 0.626 | 0.624–0.636 | 48.445 | 14.187 | 13.659–15.459 |
-| Aligned 256 seed 20261227 | coop-bands | 0.103 | 0.770 | 0.758 | 0.161 | 0.161–0.163 | 1.779 | 1.842 | 1.710–1.871 |
+| Aligned 256 seed 20261227 | auto | 0.106 | 0.679 | 0.854 | 0.891 | 0.888–0.903 | 21.536 | 2.589 | 2.532–2.687 |
+| Aligned 256 seed 20261227 | coop | 0.107 | 0.685 | 14.268 | 0.574 | 0.570–0.579 | 63.217 | 15.719 | 15.109–15.832 |
+| Aligned 256 seed 20261227 | coop-bands | 0.106 | 0.678 | 0.761 | 0.085 | 0.085–0.086 | 1.737 | 1.688 | 1.680–1.691 |
 | Random 64 seed 512 | auto | 0.059 | 0.152 | 0.380 | 0.244 | 0.244–0.245 | 17.988 | 0.884 | 0.849–0.892 |
 | Random 64 seed 512 | coop | 0.045 | 0.140 | 15.409 | 0.664 | 0.660–0.669 | 15.302 | 16.332 | 14.303–16.346 |
 | Random 64 seed 512 | coop-bands | 0.045 | 0.139 | 0.426 | 0.058 | 0.056–0.059 | 35.565 | 0.734 | 0.705–0.747 |
-| Aligned 256 seed 512 | auto | 0.104 | 0.693 | 0.829 | 0.929 | 0.926–0.933 | 20.302 | 2.621 | 2.606–2.632 |
-| Aligned 256 seed 512 | coop | 0.098 | 0.684 | 13.259 | 0.585 | 0.575–0.592 | 13.894 | 14.665 | 14.567–15.427 |
-| Aligned 256 seed 512 | coop-bands | 0.103 | 0.689 | 0.831 | 0.160 | 0.160–0.161 | 36.880 | 1.852 | 1.799–1.852 |
-| Aligned 1024 | auto | 0.359 | 4.446 | 2.621 | 5.832 | 5.818–5.835 | 23.824 | 13.352 | 13.345–13.355 |
-| Aligned 1024 | coop | 0.354 | 4.460 | 13.001 | 1.274 | 1.271–1.280 | 52.311 | 19.166 | 17.438–19.396 |
-| Aligned 1024 | coop-bands | 0.361 | 4.447 | 2.198 | 0.753 | 0.751–0.758 | 7.665 | 7.836 | 7.803–8.018 |
-| Aligned 1024 | coop128x1 | 0.360 | 2.853 | 13.081 | 0.916 | 0.914–0.919 | 17.481 | 17.309 | 17.207–17.440 |
-| Aligned 1024 | coop32x0 | 0.355 | 2.863 | 2.184 | 1.003 | 1.002–1.012 | 82.681 | 6.484 | 6.473–6.490 |
-| Aligned 1024 | coop64x0 | 0.354 | 2.855 | 2.196 | 0.738 | 0.737–0.741 | 9.027 | 6.206 | 6.199–6.250 |
-| Aligned 1024 | coop64x1 | 0.370 | 2.844 | 13.112 | 0.930 | 0.930–0.938 | 52.469 | 17.329 | 17.321–17.365 |
+| Aligned 256 seed 512 | auto | 0.101 | 0.706 | 0.849 | 0.923 | 0.918–0.924 | 22.194 | 2.628 | 2.618–2.673 |
+| Aligned 256 seed 512 | coop | 0.098 | 0.688 | 14.150 | 0.542 | 0.532–0.553 | 15.028 | 15.702 | 14.505–16.120 |
+| Aligned 256 seed 512 | coop-bands | 0.101 | 0.700 | 0.848 | 0.094 | 0.082–0.096 | 51.207 | 1.816 | 1.760–1.819 |
+| Aligned 1024 | auto | 0.366 | 4.218 | 2.794 | 5.799 | 5.795–6.919 | 24.635 | 13.808 | 13.185–14.350 |
+| Aligned 1024 | coop | 0.368 | 4.225 | 13.417 | 1.216 | 1.210–1.218 | 66.559 | 19.484 | 17.662–19.577 |
+| Aligned 1024 | coop-bands | 0.363 | 4.359 | 2.258 | 0.678 | 0.676–0.700 | 8.117 | 7.821 | 7.567–7.949 |
+| Aligned 1024 | coop128x1 | 0.365 | 2.884 | 13.278 | 0.861 | 0.853–0.868 | 17.797 | 17.459 | 17.300–18.580 |
+| Aligned 1024 | coop32x0 | 0.482 | 3.053 | 2.259 | 0.689 | 0.689–0.701 | 127.407 | 6.578 | 6.173–6.645 |
+| Aligned 1024 | coop64x0 | 0.368 | 2.875 | 2.205 | 0.685 | 0.683–0.692 | 6.434 | 6.213 | 6.179–6.227 |
+| Aligned 1024 | coop64x1 | 0.367 | 2.894 | 13.876 | 0.889 | 0.882–0.889 | 66.017 | 18.050 | 17.403–18.320 |
 | Capture-254 | auto | 0.330 | 0.863 | 1.209 | 30.376 | 30.335–30.394 | 34.013 | 32.841 | 32.814–32.991 |
 | Capture-254 | coop-bands | 0.332 | 0.860 | 1.223 | 20.802 | 20.796–20.802 | 50.546 | 23.285 | 23.258–23.288 |
 | Capture-261 | auto | 0.366 | 0.614 | 0.976 | 21.734 | 21.732–21.741 | 63.645 | 23.796 | 23.768–24.036 |
@@ -2372,9 +2393,9 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 
 | Layout | Profile | Rotations | Batches | Tail WGs | Logical WGs | Active lanes | Fill |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Equal swap | coop-bands | 1 | 1 | 0 | 131,072 | 16,777,216 | 100.00% |
-| Skew swap | coop | 0 | 0 | 0 | 4,035 | 516,099 | 99.93% |
-| Skew swap | coop-bands | 0 | 0 | 0 | 4,035 | 516,099 | 99.93% |
+| Equal swap | coop-bands | 1 | 1 | 0 | 32,768 | 4,194,304 | 100.00% |
+| Skew swap | coop | 0 | 0 | 0 | 2,523 | 322,563 | 99.88% |
+| Skew swap | coop-bands | 0 | 0 | 0 | 2,523 | 322,563 | 99.88% |
 | Near-equal swap | coop | 0 | 0 | 0 | 133,124 | 17,039,425 | 100.00% |
 | Near-equal swap | coop-bands | 0 | 0 | 0 | 133,124 | 17,039,425 | 100.00% |
 | Fibonacci swap | coop | 33 | 3 | 1,005 | 60,098 | 7,691,943 | 99.99% |
@@ -2406,26 +2427,26 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 | Coprime rotation | coop | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
 | Coprime rotation | coop-bands | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
 | Disjoint copy | coop-bands | 0 | 0 | 0 | 8,192 | 1,048,576 | 100.00% |
-| Single cycle | coop | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
-| Single cycle | coop-bands | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
+| Single cycle | coop | 0 | 0 | 0 | 2,553 | 326,403 | 99.88% |
+| Single cycle | coop-bands | 0 | 0 | 0 | 2,553 | 326,403 | 99.88% |
 | Random 64 seed 20261226 | coop | 57 | 1 | 1,005 | 4,092 | 519,086 | 99.10% |
 | Random 64 seed 20261226 | coop-bands | 57 | 1 | 0 | 7,221 | 913,508 | 98.83% |
-| Aligned 256 seed 20261226 | coop | 364 | 2 | 0 | 17,160 | 2,196,480 | 100.00% |
-| Aligned 256 seed 20261226 | coop-bands | 364 | 2 | 0 | 17,160 | 2,196,480 | 100.00% |
+| Aligned 256 seed 20261226 | coop | 364 | 2 | 0 | 4,290 | 549,120 | 100.00% |
+| Aligned 256 seed 20261226 | coop-bands | 364 | 2 | 0 | 4,290 | 549,120 | 100.00% |
 | Random 64 seed 20261227 | coop | 0 | 0 | 0 | 4,135 | 520,826 | 98.40% |
 | Random 64 seed 20261227 | coop-bands | 0 | 0 | 0 | 4,135 | 520,826 | 98.40% |
-| Aligned 256 seed 20261227 | coop | 378 | 2 | 3,072 | 17,312 | 1,954,816 | 88.22% |
-| Aligned 256 seed 20261227 | coop-bands | 378 | 2 | 0 | 18,304 | 2,342,912 | 100.00% |
+| Aligned 256 seed 20261227 | coop | 378 | 2 | 3,072 | 6,632 | 587,776 | 69.24% |
+| Aligned 256 seed 20261227 | coop-bands | 378 | 2 | 0 | 4,576 | 585,728 | 100.00% |
 | Random 64 seed 512 | coop | 59 | 1 | 975 | 3,589 | 455,498 | 99.15% |
 | Random 64 seed 512 | coop-bands | 59 | 1 | 0 | 6,760 | 853,918 | 98.69% |
-| Aligned 256 seed 512 | coop | 349 | 3 | 4,096 | 15,584 | 1,601,536 | 80.29% |
-| Aligned 256 seed 512 | coop-bands | 349 | 3 | 0 | 15,552 | 1,990,656 | 100.00% |
-| Aligned 1024 | coop | 1,779 | 6 | 6,144 | 65,624 | 7,746,560 | 92.22% |
-| Aligned 1024 | coop-bands | 1,779 | 6 | 0 | 63,480 | 8,125,440 | 100.00% |
-| Aligned 1024 | coop128x1 | 1,779 | 6 | 9,216 | 68,696 | 8,137,728 | 92.55% |
-| Aligned 1024 | coop32x0 | 1,779 | 6 | 0 | 253,920 | 8,125,440 | 100.00% |
-| Aligned 1024 | coop64x0 | 1,779 | 6 | 0 | 126,960 | 8,125,440 | 100.00% |
-| Aligned 1024 | coop64x1 | 1,779 | 6 | 12,288 | 131,248 | 8,137,728 | 96.88% |
+| Aligned 256 seed 512 | coop | 349 | 3 | 4,096 | 6,968 | 498,688 | 55.91% |
+| Aligned 256 seed 512 | coop-bands | 349 | 3 | 0 | 3,888 | 497,664 | 100.00% |
+| Aligned 1024 | coop | 1,779 | 6 | 6,144 | 21,014 | 2,036,480 | 75.71% |
+| Aligned 1024 | coop-bands | 1,779 | 6 | 0 | 15,870 | 2,031,360 | 100.00% |
+| Aligned 1024 | coop128x1 | 1,779 | 6 | 9,216 | 24,086 | 2,427,648 | 78.74% |
+| Aligned 1024 | coop32x0 | 1,779 | 6 | 0 | 63,480 | 2,031,360 | 100.00% |
+| Aligned 1024 | coop64x0 | 1,779 | 6 | 0 | 31,740 | 2,031,360 | 100.00% |
+| Aligned 1024 | coop64x1 | 1,779 | 6 | 12,288 | 42,028 | 2,427,648 | 90.25% |
 | Capture-254 | coop-bands | 0 | 0 | 0 | 3,475,088 | 444,608,340 | 99.95% |
 | Capture-261 | coop-bands | 0 | 0 | 0 | 2,311,073 | 295,672,606 | 99.95% |
 | Capture-109 | coop-bands | 0 | 0 | 0 | 1,987,453 | 254,296,064 | 99.96% |
@@ -2436,8 +2457,8 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 
 | Layout | Route | Auto | Bands | Uniform | GPU auto | GPU bands | GPU uniform |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Equal swap | dag | 4.074 | 2.931 | — | 3.579 | 2.441 | — |
-| Skew swap | snapshot | 1.512 | 1.562 | 1.543 | 1.067 | 1.034 | 1.027 |
+| Equal swap | dag | 1.514 | 1.252 | — | 0.981 | 0.745 | — |
+| Skew swap | snapshot | 1.509 | 1.546 | 1.517 | 1.068 | 1.010 | 1.009 |
 | Near-equal swap | snapshot | 2.265 | 2.516 | 2.536 | 1.812 | 1.916 | 1.983 |
 | Fibonacci swap | reuse | 2.830 | 2.784 | 21.163 | 2.352 | 2.216 | 2.587 |
 | Three blocks | snapshot | 2.639 | 2.870 | 2.869 | 2.172 | 2.327 | 2.316 |
@@ -2448,20 +2469,20 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 | Gaps 64 | snapshot | 55.823 | 65.194 | 71.847 | 45.668 | 53.614 | 59.245 |
 | Coprime rotation | snapshot | 0.608 | 0.683 | 0.659 | 0.227 | 0.252 | 0.252 |
 | Disjoint copy | waves | 0.611 | 0.552 | — | 0.238 | 0.124 | — |
-| Single cycle | snapshot | 0.829 | 0.830 | 0.867 | 0.401 | 0.383 | 0.420 |
-| Right shift 256 B | waves | 1.460 | 1.456 | — | 1.066 | 1.067 | — |
-| Left shift 256 B | waves | 1.466 | 1.467 | — | 1.066 | 1.067 | — |
+| Single cycle | snapshot | 0.907 | 0.842 | 0.842 | 0.429 | 0.376 | 0.371 |
+| Right shift 256 B | waves | 0.904 | 0.919 | — | 0.491 | 0.490 | — |
+| Left shift 256 B | waves | 0.894 | 0.914 | — | 0.491 | 0.489 | — |
 | Right shift 4096 B | waves | 2.062 | 2.079 | — | 1.659 | 1.658 | — |
 | Left shift 4096 B | waves | 2.059 | 2.057 | — | 1.656 | 1.656 | — |
-| Right shift 1048576 B | waves | 1.074 | 1.070 | — | 0.670 | 0.674 | — |
-| Left shift 1048576 B | waves | 1.084 | 1.117 | — | 0.674 | 0.677 | — |
+| Right shift 1048576 B | waves | 0.836 | 0.856 | — | 0.413 | 0.418 | — |
+| Left shift 1048576 B | waves | 0.838 | 0.833 | — | 0.417 | 0.409 | — |
 | Random 64 seed 20261226 | reuse | 2.423 | 0.997 | 16.685 | 1.704 | 0.267 | 0.642 |
-| Aligned 256 seed 20261226 | reuse | 6.585 | 2.389 | 2.380 | 5.095 | 0.836 | 0.838 |
+| Aligned 256 seed 20261226 | reuse | 6.617 | 2.015 | 2.096 | 5.096 | 0.413 | 0.415 |
 | Random 64 seed 20261227 | snapshot | 2.068 | 0.943 | 1.050 | 1.266 | 0.281 | 0.282 |
-| Aligned 256 seed 20261227 | reuse | 6.400 | 2.697 | 15.375 | 4.841 | 0.718 | 0.999 |
+| Aligned 256 seed 20261227 | reuse | 6.681 | 2.259 | 15.101 | 5.101 | 0.267 | 0.637 |
 | Random 64 seed 512 | reuse | 2.124 | 1.118 | 17.169 | 1.338 | 0.322 | 0.567 |
-| Aligned 256 seed 512 | reuse | 6.923 | 2.397 | 15.725 | 5.214 | 0.766 | 1.081 |
-| Aligned 1024 | reuse | 27.217 | 9.995 | 21.566 | 21.107 | 3.039 | 3.336 |
+| Aligned 256 seed 512 | reuse | 6.801 | 1.977 | 15.300 | 4.939 | 0.346 | 0.708 |
+| Aligned 1024 | reuse | 26.741 | 7.999 | 19.919 | 20.609 | 1.192 | 1.563 |
 | Capture-254 | waves | 75.320 | 49.876 | — | 66.576 | 47.478 | — |
 | Capture-261 | waves | 57.597 | 39.177 | — | 51.532 | 36.917 | — |
 | Capture-109 | waves | 43.733 | 31.597 | — | 39.292 | 30.137 | — |
@@ -2471,11 +2492,11 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 
 | Layout | Profile | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Equal swap | auto | 0.007 | 0.001 | 0.088 | 3.579 | 3.578–3.580 | 4.274 | 4.074 | 4.066–4.078 |
-| Equal swap | coop-bands | 0.007 | 0.001 | 0.091 | 2.441 | 2.440–2.443 | 3.035 | 2.931 | 2.928–2.935 |
-| Skew swap | auto | 0.007 | 0.011 | 0.057 | 1.067 | 1.063–1.069 | 1.557 | 1.512 | 1.484–1.560 |
-| Skew swap | coop | 0.007 | 0.010 | 0.090 | 1.027 | 1.027–1.032 | 1.550 | 1.543 | 1.520–1.559 |
-| Skew swap | coop-bands | 0.007 | 0.011 | 0.084 | 1.034 | 1.033–1.035 | 1.832 | 1.562 | 1.547–1.600 |
+| Equal swap | auto | 0.007 | 0.001 | 0.087 | 0.981 | 0.981–0.981 | 1.687 | 1.514 | 1.497–1.542 |
+| Equal swap | coop-bands | 0.007 | 0.001 | 0.090 | 0.745 | 0.744–0.746 | 1.361 | 1.252 | 1.251–1.277 |
+| Skew swap | auto | 0.007 | 0.011 | 0.053 | 1.068 | 1.064–1.125 | 1.647 | 1.509 | 1.481–1.607 |
+| Skew swap | coop | 0.007 | 0.011 | 0.085 | 1.009 | 1.008–1.011 | 1.618 | 1.517 | 1.492–1.545 |
+| Skew swap | coop-bands | 0.008 | 0.011 | 0.080 | 1.010 | 1.008–1.061 | 1.788 | 1.546 | 1.527–1.579 |
 | Near-equal swap | auto | 0.008 | 0.021 | 0.113 | 1.812 | 1.654–1.897 | 4.163 | 2.265 | 2.091–2.533 |
 | Near-equal swap | coop | 0.007 | 0.022 | 0.139 | 1.983 | 1.913–2.290 | 4.547 | 2.536 | 2.422–2.822 |
 | Near-equal swap | coop-bands | 0.008 | 0.025 | 0.143 | 1.916 | 1.889–2.213 | 4.646 | 2.516 | 2.466–2.677 |
@@ -2521,46 +2542,46 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 | Coprime rotation | dag | 0.003 | 0.001 | 0.044 | 1.791 | 1.781–4.470 | 6.545 | 2.343 | 2.173–4.897 |
 | Disjoint copy | auto | 0.007 | 0.004 | 0.030 | 0.238 | 0.225–0.244 | 0.638 | 0.611 | 0.586–0.899 |
 | Disjoint copy | coop-bands | 0.007 | 0.003 | 0.057 | 0.124 | 0.120–0.126 | 10.883 | 0.552 | 0.534–0.564 |
-| Single cycle | auto | 0.004 | 0.007 | 0.033 | 0.401 | 0.379–0.450 | 0.827 | 0.829 | 0.751–0.854 |
-| Single cycle | coop | 0.004 | 0.007 | 0.048 | 0.420 | 0.404–0.422 | 1.052 | 0.867 | 0.861–0.871 |
-| Single cycle | coop-bands | 0.004 | 0.007 | 0.057 | 0.383 | 0.346–0.394 | 0.844 | 0.830 | 0.784–0.953 |
-| Right shift 256 B | auto | 0.008 | 0.004 | 0.042 | 1.066 | 1.066–1.067 | 1.520 | 1.460 | 1.453–1.461 |
-| Right shift 256 B | coop-bands | 0.008 | 0.004 | 0.043 | 1.067 | 1.067–1.067 | 1.641 | 1.456 | 1.453–1.535 |
-| Left shift 256 B | auto | 0.007 | 0.004 | 0.034 | 1.066 | 1.066–1.068 | 1.831 | 1.466 | 1.452–1.467 |
-| Left shift 256 B | coop-bands | 0.006 | 0.003 | 0.027 | 1.067 | 1.066–1.071 | 1.560 | 1.467 | 1.457–1.545 |
+| Single cycle | auto | 0.004 | 0.008 | 0.036 | 0.429 | 0.429–0.434 | 0.967 | 0.907 | 0.887–0.914 |
+| Single cycle | coop | 0.004 | 0.008 | 0.051 | 0.371 | 0.345–0.378 | 1.098 | 0.842 | 0.813–0.893 |
+| Single cycle | coop-bands | 0.004 | 0.007 | 0.054 | 0.376 | 0.371–0.394 | 0.921 | 0.842 | 0.822–0.868 |
+| Right shift 256 B | auto | 0.007 | 0.004 | 0.039 | 0.491 | 0.489–0.512 | 0.929 | 0.904 | 0.885–0.919 |
+| Right shift 256 B | coop-bands | 0.007 | 0.004 | 0.038 | 0.490 | 0.488–0.515 | 1.254 | 0.919 | 0.893–0.922 |
+| Left shift 256 B | auto | 0.007 | 0.004 | 0.039 | 0.491 | 0.488–0.514 | 1.090 | 0.894 | 0.884–0.927 |
+| Left shift 256 B | coop-bands | 0.007 | 0.004 | 0.034 | 0.489 | 0.488–0.515 | 0.893 | 0.914 | 0.878–0.930 |
 | Right shift 4096 B | auto | 0.007 | 0.004 | 0.040 | 1.659 | 1.655–1.661 | 2.376 | 2.062 | 2.048–2.063 |
 | Right shift 4096 B | coop-bands | 0.007 | 0.004 | 0.041 | 1.658 | 1.650–1.663 | 2.082 | 2.079 | 2.035–2.085 |
 | Left shift 4096 B | auto | 0.007 | 0.003 | 0.042 | 1.656 | 1.648–1.667 | 2.298 | 2.059 | 2.055–2.059 |
 | Left shift 4096 B | coop-bands | 0.007 | 0.003 | 0.042 | 1.656 | 1.654–1.663 | 2.069 | 2.057 | 2.056–2.064 |
-| Right shift 1048576 B | auto | 0.007 | 0.004 | 0.040 | 0.670 | 0.664–0.676 | 1.386 | 1.074 | 1.068–1.104 |
-| Right shift 1048576 B | coop-bands | 0.007 | 0.004 | 0.035 | 0.674 | 0.674–0.684 | 1.172 | 1.070 | 1.068–1.088 |
-| Left shift 1048576 B | auto | 0.007 | 0.004 | 0.043 | 0.674 | 0.674–0.675 | 1.090 | 1.084 | 1.080–1.092 |
-| Left shift 1048576 B | coop-bands | 0.007 | 0.004 | 0.040 | 0.677 | 0.674–0.699 | 1.296 | 1.117 | 1.087–1.247 |
+| Right shift 1048576 B | auto | 0.007 | 0.004 | 0.043 | 0.413 | 0.407–0.417 | 1.059 | 0.836 | 0.834–0.902 |
+| Right shift 1048576 B | coop-bands | 0.007 | 0.004 | 0.044 | 0.418 | 0.403–0.429 | 0.924 | 0.856 | 0.817–0.916 |
+| Left shift 1048576 B | auto | 0.007 | 0.004 | 0.035 | 0.417 | 0.416–0.422 | 0.850 | 0.838 | 0.836–0.847 |
+| Left shift 1048576 B | coop-bands | 0.007 | 0.004 | 0.044 | 0.409 | 0.408–0.424 | 1.070 | 0.833 | 0.805–0.840 |
 | Random 64 seed 20261226 | auto | 0.047 | 0.135 | 0.190 | 1.704 | 1.248–1.705 | 2.697 | 2.423 | 1.972–2.444 |
 | Random 64 seed 20261226 | coop | 0.040 | 0.130 | 15.431 | 0.642 | 0.582–0.657 | 16.934 | 16.685 | 16.064–16.687 |
 | Random 64 seed 20261226 | coop-bands | 0.043 | 0.131 | 0.136 | 0.267 | 0.265–0.276 | 1.061 | 0.997 | 0.950–0.997 |
-| Aligned 256 seed 20261226 | auto | 0.093 | 0.670 | 0.398 | 5.095 | 5.094–5.108 | 7.618 | 6.585 | 6.572–6.607 |
-| Aligned 256 seed 20261226 | coop | 0.084 | 0.656 | 0.439 | 0.838 | 0.830–0.842 | 2.730 | 2.380 | 2.375–2.404 |
-| Aligned 256 seed 20261226 | coop-bands | 0.086 | 0.663 | 0.436 | 0.836 | 0.833–0.837 | 3.377 | 2.389 | 2.388–2.489 |
+| Aligned 256 seed 20261226 | auto | 0.092 | 0.662 | 0.409 | 5.096 | 5.094–5.223 | 7.795 | 6.617 | 6.597–6.726 |
+| Aligned 256 seed 20261226 | coop | 0.084 | 0.658 | 0.448 | 0.415 | 0.402–0.418 | 2.137 | 2.096 | 2.074–2.099 |
+| Aligned 256 seed 20261226 | coop-bands | 0.085 | 0.667 | 0.441 | 0.413 | 0.402–0.415 | 2.970 | 2.015 | 1.987–2.040 |
 | Random 64 seed 20261227 | auto | 0.033 | 0.110 | 0.159 | 1.266 | 0.971–1.314 | 2.632 | 2.068 | 1.686–2.117 |
 | Random 64 seed 20261227 | coop | 0.035 | 0.111 | 0.107 | 0.282 | 0.278–0.284 | 1.140 | 1.050 | 1.020–1.251 |
 | Random 64 seed 20261227 | coop-bands | 0.035 | 0.113 | 0.110 | 0.281 | 0.215–0.283 | 1.030 | 0.943 | 0.913–1.005 |
-| Aligned 256 seed 20261227 | auto | 0.094 | 0.651 | 0.429 | 4.841 | 4.839–4.844 | 8.201 | 6.400 | 6.342–6.799 |
-| Aligned 256 seed 20261227 | coop | 0.097 | 0.638 | 13.194 | 0.999 | 0.999–1.002 | 15.559 | 15.375 | 15.252–16.030 |
-| Aligned 256 seed 20261227 | coop-bands | 0.094 | 1.041 | 0.420 | 0.718 | 0.717–0.720 | 2.685 | 2.697 | 2.220–2.720 |
+| Aligned 256 seed 20261227 | auto | 0.092 | 0.662 | 0.443 | 5.101 | 4.774–5.111 | 8.225 | 6.681 | 6.284–7.149 |
+| Aligned 256 seed 20261227 | coop | 0.095 | 0.656 | 13.270 | 0.637 | 0.610–0.637 | 15.270 | 15.101 | 14.951–15.657 |
+| Aligned 256 seed 20261227 | coop-bands | 0.093 | 1.050 | 0.428 | 0.267 | 0.267–0.277 | 2.374 | 2.259 | 1.890–2.343 |
 | Random 64 seed 512 | auto | 0.048 | 0.138 | 0.186 | 1.338 | 1.274–1.409 | 3.359 | 2.124 | 2.024–2.234 |
 | Random 64 seed 512 | coop | 0.038 | 0.130 | 16.041 | 0.567 | 0.560–0.572 | 17.087 | 17.169 | 14.995–17.307 |
 | Random 64 seed 512 | coop-bands | 0.037 | 0.129 | 0.136 | 0.322 | 0.268–0.341 | 1.108 | 1.118 | 1.040–1.181 |
-| Aligned 256 seed 512 | auto | 0.095 | 1.028 | 0.377 | 5.214 | 5.043–5.268 | 8.155 | 6.923 | 6.753–7.066 |
-| Aligned 256 seed 512 | coop | 0.091 | 0.665 | 13.416 | 1.081 | 1.051–1.086 | 15.540 | 15.725 | 15.588–16.374 |
-| Aligned 256 seed 512 | coop-bands | 0.092 | 0.663 | 0.472 | 0.766 | 0.757–0.768 | 2.819 | 2.397 | 2.357–2.777 |
-| Aligned 1024 | auto | 0.350 | 4.185 | 1.213 | 21.107 | 20.634–21.189 | 27.802 | 27.217 | 26.759–27.317 |
-| Aligned 1024 | coop | 0.350 | 4.174 | 13.551 | 3.336 | 3.330–3.425 | 22.441 | 21.566 | 20.595–21.873 |
-| Aligned 1024 | coop-bands | 0.350 | 4.172 | 2.009 | 3.039 | 2.904–3.044 | 9.068 | 9.995 | 9.871–10.024 |
-| Aligned 1024 | coop128x1 | 0.354 | 2.833 | 13.825 | 3.308 | 3.305–3.310 | 20.489 | 20.847 | 20.829–21.311 |
-| Aligned 1024 | coop32x0 | 0.363 | 2.845 | 2.012 | 2.908 | 2.901–3.025 | 11.260 | 8.564 | 8.522–8.693 |
-| Aligned 1024 | coop64x0 | 0.350 | 2.827 | 2.018 | 2.947 | 2.935–3.064 | 8.759 | 8.613 | 8.550–8.819 |
-| Aligned 1024 | coop64x1 | 0.358 | 2.826 | 13.849 | 3.221 | 3.212–3.345 | 24.183 | 20.710 | 20.394–21.315 |
+| Aligned 256 seed 512 | auto | 0.095 | 1.023 | 0.383 | 4.939 | 4.803–5.214 | 8.457 | 6.801 | 6.257–7.077 |
+| Aligned 256 seed 512 | coop | 0.091 | 0.669 | 13.402 | 0.708 | 0.705–0.724 | 15.458 | 15.300 | 15.138–16.140 |
+| Aligned 256 seed 512 | coop-bands | 0.089 | 0.659 | 0.477 | 0.346 | 0.346–0.364 | 2.520 | 1.977 | 1.963–2.450 |
+| Aligned 1024 | auto | 0.349 | 4.178 | 1.217 | 20.609 | 20.601–21.149 | 27.697 | 26.741 | 26.722–27.273 |
+| Aligned 1024 | coop | 0.357 | 4.182 | 13.423 | 1.563 | 1.539–1.592 | 19.395 | 19.919 | 19.025–20.133 |
+| Aligned 1024 | coop-bands | 0.357 | 4.196 | 1.744 | 1.192 | 1.162–1.198 | 7.245 | 7.999 | 7.939–8.054 |
+| Aligned 1024 | coop128x1 | 0.355 | 2.833 | 13.782 | 1.511 | 1.507–1.575 | 18.622 | 18.975 | 18.788–19.115 |
+| Aligned 1024 | coop32x0 | 0.351 | 2.818 | 1.743 | 1.144 | 1.140–1.181 | 9.366 | 6.559 | 6.540–6.625 |
+| Aligned 1024 | coop64x0 | 0.349 | 2.810 | 1.744 | 1.152 | 1.148–1.155 | 6.754 | 6.538 | 6.531–6.550 |
+| Aligned 1024 | coop64x1 | 0.348 | 2.821 | 13.947 | 1.556 | 1.512–1.572 | 20.983 | 19.071 | 18.873–19.190 |
 | Capture-254 | auto | 0.409 | 0.866 | 6.813 | 66.576 | 65.934–69.020 | 74.740 | 75.320 | 74.521–77.908 |
 | Capture-254 | coop-bands | 0.326 | 0.846 | 0.845 | 47.478 | 45.142–49.256 | 37.687 | 49.876 | 47.638–52.194 |
 | Capture-261 | auto | 0.326 | 0.589 | 4.475 | 51.532 | 50.553–52.987 | 60.018 | 57.597 | 56.621–59.038 |
@@ -2679,9 +2700,9 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 
 | Layout | Profile | Rotations | Batches | Tail WGs | Logical WGs | Active lanes | Fill |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Equal swap | coop-bands | 1 | 1 | 0 | 131,072 | 16,777,216 | 100.00% |
-| Skew swap | coop | 0 | 0 | 0 | 4,035 | 516,099 | 99.93% |
-| Skew swap | coop-bands | 0 | 0 | 0 | 4,035 | 516,099 | 99.93% |
+| Equal swap | coop-bands | 1 | 1 | 0 | 32,768 | 4,194,304 | 100.00% |
+| Skew swap | coop | 0 | 0 | 0 | 2,523 | 322,563 | 99.88% |
+| Skew swap | coop-bands | 0 | 0 | 0 | 2,523 | 322,563 | 99.88% |
 | Near-equal swap | coop | 0 | 0 | 0 | 133,124 | 17,039,425 | 100.00% |
 | Near-equal swap | coop-bands | 0 | 0 | 0 | 133,124 | 17,039,425 | 100.00% |
 | Fibonacci swap | coop | 33 | 3 | 1,005 | 60,098 | 7,691,943 | 99.99% |
@@ -2713,26 +2734,26 @@ Each pair shows medians in milliseconds, with the previous Bands run first and t
 | Coprime rotation | coop | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
 | Coprime rotation | coop-bands | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
 | Disjoint copy | coop-bands | 0 | 0 | 0 | 8,192 | 1,048,576 | 100.00% |
-| Single cycle | coop | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
-| Single cycle | coop-bands | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
+| Single cycle | coop | 0 | 0 | 0 | 2,553 | 326,403 | 99.88% |
+| Single cycle | coop-bands | 0 | 0 | 0 | 2,553 | 326,403 | 99.88% |
 | Random 64 seed 20261226 | coop | 57 | 1 | 1,005 | 4,092 | 519,086 | 99.10% |
 | Random 64 seed 20261226 | coop-bands | 57 | 1 | 0 | 7,221 | 913,508 | 98.83% |
-| Aligned 256 seed 20261226 | coop | 364 | 2 | 0 | 17,160 | 2,196,480 | 100.00% |
-| Aligned 256 seed 20261226 | coop-bands | 364 | 2 | 0 | 17,160 | 2,196,480 | 100.00% |
+| Aligned 256 seed 20261226 | coop | 364 | 2 | 0 | 4,290 | 549,120 | 100.00% |
+| Aligned 256 seed 20261226 | coop-bands | 364 | 2 | 0 | 4,290 | 549,120 | 100.00% |
 | Random 64 seed 20261227 | coop | 0 | 0 | 0 | 4,135 | 520,826 | 98.40% |
 | Random 64 seed 20261227 | coop-bands | 0 | 0 | 0 | 4,135 | 520,826 | 98.40% |
-| Aligned 256 seed 20261227 | coop | 378 | 2 | 3,072 | 17,312 | 1,954,816 | 88.22% |
-| Aligned 256 seed 20261227 | coop-bands | 378 | 2 | 0 | 18,304 | 2,342,912 | 100.00% |
+| Aligned 256 seed 20261227 | coop | 378 | 2 | 3,072 | 6,632 | 587,776 | 69.24% |
+| Aligned 256 seed 20261227 | coop-bands | 378 | 2 | 0 | 4,576 | 585,728 | 100.00% |
 | Random 64 seed 512 | coop | 59 | 1 | 975 | 3,589 | 455,498 | 99.15% |
 | Random 64 seed 512 | coop-bands | 59 | 1 | 0 | 6,760 | 853,918 | 98.69% |
-| Aligned 256 seed 512 | coop | 349 | 3 | 4,096 | 15,584 | 1,601,536 | 80.29% |
-| Aligned 256 seed 512 | coop-bands | 349 | 3 | 0 | 15,552 | 1,990,656 | 100.00% |
-| Aligned 1024 | coop | 1,779 | 6 | 6,144 | 65,624 | 7,746,560 | 92.22% |
-| Aligned 1024 | coop-bands | 1,779 | 6 | 0 | 63,480 | 8,125,440 | 100.00% |
-| Aligned 1024 | coop128x1 | 1,779 | 6 | 9,216 | 68,696 | 8,137,728 | 92.55% |
-| Aligned 1024 | coop32x0 | 1,779 | 6 | 0 | 253,920 | 8,125,440 | 100.00% |
-| Aligned 1024 | coop64x0 | 1,779 | 6 | 0 | 126,960 | 8,125,440 | 100.00% |
-| Aligned 1024 | coop64x1 | 1,779 | 6 | 12,288 | 131,248 | 8,137,728 | 96.88% |
+| Aligned 256 seed 512 | coop | 349 | 3 | 4,096 | 6,968 | 498,688 | 55.91% |
+| Aligned 256 seed 512 | coop-bands | 349 | 3 | 0 | 3,888 | 497,664 | 100.00% |
+| Aligned 1024 | coop | 1,779 | 6 | 6,144 | 21,014 | 2,036,480 | 75.71% |
+| Aligned 1024 | coop-bands | 1,779 | 6 | 0 | 15,870 | 2,031,360 | 100.00% |
+| Aligned 1024 | coop128x1 | 1,779 | 6 | 9,216 | 24,086 | 2,427,648 | 78.74% |
+| Aligned 1024 | coop32x0 | 1,779 | 6 | 0 | 63,480 | 2,031,360 | 100.00% |
+| Aligned 1024 | coop64x0 | 1,779 | 6 | 0 | 31,740 | 2,031,360 | 100.00% |
+| Aligned 1024 | coop64x1 | 1,779 | 6 | 12,288 | 42,028 | 2,427,648 | 90.25% |
 | Capture-254 | coop-bands | 0 | 0 | 0 | 3,475,088 | 444,608,340 | 99.95% |
 | Capture-261 | coop-bands | 0 | 0 | 0 | 2,311,073 | 295,672,606 | 99.95% |
 | Capture-109 | coop-bands | 0 | 0 | 0 | 1,987,453 | 254,296,064 | 99.96% |
@@ -2751,18 +2772,18 @@ The 64 MiB shifts below have just 64 independent residue chains. Without externa
 
 | Layout | Route | Auto | Bands | GPU auto | GPU bands |
 | --- | --- | --- | --- | --- | --- |
-| Right shift 256 B | waves | 62.100 | 17.062 | 61.708 | 16.783 |
-| Left shift 256 B | waves | 86.190 | 20.734 | 85.854 | 20.427 |
+| Right shift 256 B | waves | 62.047 | 8.748 | 61.736 | 8.473 |
+| Left shift 256 B | waves | 86.176 | 9.683 | 85.846 | 9.400 |
 
 <details>
 <summary>All profiles and timings (ms)</summary>
 
 | Layout | Profile | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Right shift 256 B | auto | 0.008 | 0.003 | 0.229 | 61.708 | 61.657–61.734 | 62.005 | 62.100 | 62.023–62.332 |
-| Right shift 256 B | coop-bands | 0.007 | 0.004 | 0.228 | 16.783 | 16.743–16.829 | 55.524 | 17.062 | 17.025–17.117 |
-| Left shift 256 B | auto | 0.007 | 0.004 | 0.223 | 85.854 | 85.847–85.863 | 124.207 | 86.190 | 86.189–86.200 |
-| Left shift 256 B | coop-bands | 0.007 | 0.004 | 0.225 | 20.427 | 20.416–20.434 | 20.757 | 20.734 | 20.697–20.736 |
+| Right shift 256 B | auto | 0.007 | 0.004 | 0.226 | 61.736 | 61.575–61.977 | 93.099 | 62.047 | 61.969–62.284 |
+| Right shift 256 B | coop-bands | 0.007 | 0.004 | 0.223 | 8.473 | 8.472–8.480 | 49.186 | 8.748 | 8.740–8.788 |
+| Left shift 256 B | auto | 0.007 | 0.004 | 0.226 | 85.846 | 85.208–86.265 | 125.331 | 86.176 | 85.567–86.569 |
+| Left shift 256 B | coop-bands | 0.007 | 0.004 | 0.228 | 9.400 | 9.399–9.402 | 40.128 | 9.683 | 9.682–9.695 |
 
 </details>
 
@@ -2782,18 +2803,18 @@ The 64 MiB shifts below have just 64 independent residue chains. Without externa
 
 | Layout | Route | Auto | Bands | GPU auto | GPU bands |
 | --- | --- | --- | --- | --- | --- |
-| Right shift 256 B | waves | 122.311 | 81.571 | 121.585 | 80.870 |
-| Left shift 256 B | waves | 122.277 | 81.496 | 121.625 | 80.805 |
+| Right shift 256 B | waves | 122.193 | 23.374 | 121.599 | 23.062 |
+| Left shift 256 B | waves | 121.972 | 23.344 | 121.612 | 22.980 |
 
 <details>
 <summary>All profiles and timings (ms)</summary>
 
 | Layout | Profile | Plan | Schedule | Record | GPU | GPU min–max | First total | Total | Total min–max |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Right shift 256 B | auto | 0.007 | 0.004 | 0.040 | 121.585 | 121.549–121.678 | 122.069 | 122.311 | 121.894–122.389 |
-| Right shift 256 B | coop-bands | 0.008 | 0.004 | 0.045 | 80.870 | 80.865–80.878 | 105.956 | 81.571 | 81.543–81.657 |
-| Left shift 256 B | auto | 0.007 | 0.004 | 0.044 | 121.625 | 121.618–133.248 | 126.971 | 122.277 | 122.029–133.931 |
-| Left shift 256 B | coop-bands | 0.008 | 0.004 | 0.046 | 80.805 | 80.801–80.829 | 81.157 | 81.496 | 81.493–81.531 |
+| Right shift 256 B | auto | 0.007 | 0.004 | 0.042 | 121.599 | 121.587–121.608 | 122.500 | 122.193 | 121.987–122.224 |
+| Right shift 256 B | coop-bands | 0.007 | 0.004 | 0.045 | 23.062 | 22.986–23.064 | 46.657 | 23.374 | 23.356–23.391 |
+| Left shift 256 B | auto | 0.007 | 0.004 | 0.051 | 121.612 | 121.605–124.497 | 122.937 | 121.972 | 121.927–124.820 |
+| Left shift 256 B | coop-bands | 0.008 | 0.004 | 0.046 | 22.980 | 22.977–22.985 | 23.473 | 23.344 | 23.319–23.406 |
 
 </details>
 

@@ -138,6 +138,17 @@ The default wave budget ranges from 128 to 256 based on the open volume. If the 
 
 The measurements compare the sample's cursor, automatic route and full-buffer snapshot. Full uses separate scratch large enough to copy all backings within the declared slice extents. The specialized Rotate route is limited to adjacent two-block exchanges. Forced Snapshot, Reuse and Wave profiles can select the cursor when their eligibility conditions fail. Read the recorded route and reason to distinguish those runs.
 
+### Vector transfers
+
+The recorder can group four independent 32-bit offsets into one `uvec4`. It checks the actual device addresses, including slice offsets and any scratch slots. All participating addresses must be 16-byte aligned. Except for independent wave copies, the entire width must be a multiple of 16 bytes.
+
+- Direct DAG cycles, ordered copy chains and the single-chunk Rotate comparison require at least 65,536 independent word offsets (256 KiB). This empirical threshold preserves parallelism. `counts.dag_workers` still counts logical word segments. One vector invocation handles four adjacent direct segments.
+- Bands and Uniform can batch many narrow chains together. Each descriptor selects scalar or vector access independently. One active lane counts once even when it handles four words.
+- Tiled Moves require an aligned displacement and tile size. Each group still stages 8 KiB, now in 512 vectors. This also covers a single streaming group without scratch. Untiled residue chains use vectors only on Intel Mesa with a displacement of at least 256 KiB.
+- General cursor walks, the Uniform cycle tail and multi-chunk Rotate keep word accesses. Consecutive steps can visit unrelated addresses or depend on earlier writes.
+
+The schedule, scratch budget and logical write counts are unchanged. See the [measurements](../VULKAN_BENCHMARKS.md#vector-transfers) for the trade-offs.
+
 ## Cooperative execution
 
 `Device::record_cooperative` records an alternative implementation of the schedule returned by `choose_execution`. It accepts the same backing slices and external scratch. The default recorder and `auto` selection are unchanged. To compare them, restore the input before each run. Replace the schedule, recording and execution lines of the minimal example with:
@@ -160,7 +171,7 @@ The measurements compare the sample's cursor, automatic route and full-buffer sn
 
 The recorder takes the following steps.
 
-1. **Reuse and short cycles.** Recognize runs of equal-width, disjoint bands that rotate through a temporary slot. Each lane holds the original first word in a register. The workgroup loads one shared address list for all its lanes. A dispatch combines independent rotations until another operation touches an occupied band. Removing a slot requires that later scratch reads have a fresh writer. The recorder retains provisional backing writes and stage dependencies.
+1. **Reuse and short cycles.** Recognize runs of equal-width, disjoint bands that rotate through a temporary slot. Each lane keeps the first word or vector in registers. The workgroup loads one shared address list for all its lanes. A dispatch combines independent rotations until another operation touches an occupied band. Removing a slot requires that later scratch reads have a fresh writer. The recorder retains provisional backing writes and stage dependencies.
 2. **Snapshot and general chains.** Group independent transfer chains into a dispatch. Ordinary ordered chains that return to the first destination read the value just stored there. This differs from a rotation, which needs its old value. Uniform can additionally transform a final snapshot into cycles if its sources and destinations form the same permutation and the new boundary saves fit the original budget. Host reconstruction is limited to 1,048,576 managed words and 1,048,576 saved words. The compiler checks each source before using it, rejects conflicting destinations and leaves other layouts in Bands form.
 3. **Uniform boundaries.** Each workgroup takes up to `lanes * words_per_lane` consecutive edges of a cycle. If a cycle spans groups, a first dispatch saves one word for each cut in external scratch. After a device dependency each group saves its internal heads in shared memory. All lanes finish reading heads before any lane writes. The last store of a piece never reads the next piece's source.
 4. **Reverse waves.** Bands and Uniform batch independent, nonoverlapping copies in a dedicated shader with no shared storage or workgroup barrier. When both device addresses are 16-byte aligned, each lane copies one `uvec4` (16 bytes). A final lane copies any remaining one to three words individually. If either address is unaligned, each lane copies one 32-bit word throughout that interval. The recorder sizes each tile accordingly, so a 128-lane group covers 2 KiB or 512 bytes. Separate waves retain their barriers. Overlapping Moves use the existing two-pass shared tile implementation when external cuts are available. With no cuts and fewer than 128 independent residues, a single group streams 8 KiB shared stripes in dependency order. Larger untiled shifts keep the residue shader. When cycles remain, the DAG runs after the waves.

@@ -9,6 +9,7 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Tab
 layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
     uint value;
 };
+layout(buffer_reference, std430, buffer_reference_align = 16) coherent buffer Quad { uvec4 value; };
 layout(push_constant) uniform Arguments {
     Table table;
     uint64_t scratch;
@@ -40,11 +41,20 @@ void chains(uint group, uint lane) {
         bands[i] = args.table.data[list+i];
     barrier();
     uint offset = (group - start) * gl_WorkGroupSize.x + lane;
-    if (offset < words) {
+    // The host proves disjoint bands except for exact closure. Rotations
+    // need the old destination. Ordered chains read the first stored value.
+    bool vectorized = (flags & 512u) != 0u;
+    if (vectorized && offset < words / 4u) {
+        uint64_t delta = 16ul * offset;
+        uvec4 first = Quad(bands[rotation ? 0u : 1u] + delta).value;
+        for (uint i = 0u; i < count; ++i) {
+            uint64_t src = bands[i+1u];
+            uvec4 value = src == bands[0] || (!rotation && i == 0u)
+                ? first : Quad(src + delta).value;
+            Quad(bands[i] + delta).value = value;
+        }
+    } else if (!vectorized && offset < words) {
         uint64_t delta = 4ul * offset;
-        // The host proves all bands disjoint except for exact closure.
-        // Rotations need the old first destination. Ordered copy chains
-        // that return to their start read the value just stored there.
         uint first = Word(bands[rotation ? 0u : 1u] + delta).value;
         for (uint i = 0u; i < count; ++i) {
             uint64_t src = bands[i+1u];

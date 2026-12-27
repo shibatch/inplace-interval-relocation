@@ -21,6 +21,7 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Dir
 layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
     uint value;
 };
+layout(buffer_reference, std430, buffer_reference_align = 16) coherent buffer Quad { uvec4 value; };
 layout(push_constant) uniform Arguments {
     Nodes nodes;
     Groups groups;
@@ -295,6 +296,18 @@ void execute_segment(uint64_t worker) {
     if (group.direct_count != 0ul) {
         if (args.stage_boundaries == 0u) {
             uint index = uint(group.direct_index);
+            if ((group.direct_index >> 32) != 0ul) {
+                uint64_t first = args.direct_addresses.data[index] + 16ul * x;
+                uvec4 value = Quad(first).value;
+                for (uint i = 1u; i < uint(group.direct_count); ++i) {
+                    uint64_t dst = args.direct_addresses.data[index + i] + 16ul * x;
+                    uvec4 old = Quad(dst).value;
+                    Quad(dst).value = value;
+                    value = old;
+                }
+                Quad(first).value = value;
+                return;
+            }
             uint64_t first = args.direct_addresses.data[index] + 4ul * x;
             uint value = Word(first).value;
             for (uint i = 1u; i < uint(group.direct_count); ++i) {
