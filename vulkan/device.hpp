@@ -45,7 +45,15 @@ struct Slice {
       : buffer(&value), offset(first), size(bytes) {}
 };
 
+struct CooperativeOptions {
+  std::uint32_t lanes = 128;
+  // Zero retains interval descriptors for the final program.
+  std::uint32_t words_per_lane = 4;
+};
+
 struct Counts {
+  std::uint64_t rotations = 0, rotation_batches = 0, cycle_groups = 0;
+  std::uint64_t cooperative_groups = 0, active_lanes = 0, lane_slots = 0;
   std::uint64_t managed_bytes = 0, scratch_writes = 0, peak_scratch = 0;
   std::uint64_t logical_transfers = 0, dag_workers = 0, metadata_bytes = 0;
   std::size_t copy_commands = 0, copy_regions = 0, dispatches = 0, barriers = 0;
@@ -57,7 +65,7 @@ class Batch {
   friend class Device;
   friend class Encoder;
   const Device *owner_ = nullptr;
-  Buffer metadata_;
+  Buffer metadata_, cooperative_;
   vk::UniqueQueryPool timestamps_;
   vk::UniqueFence fence_;
   vk::UniqueCommandBuffer command_;
@@ -101,6 +109,9 @@ public:
                                                  std::uint64_t shared_cap_bytes = 512) const;
   Batch record(const CompressedRelocation &, const CompressedRelocationPartition &,
                std::span<const Slice> backings, Slice scratch = {});
+  Batch record_cooperative(const CompressedRelocation &, const CompressedRelocationPartition &,
+                           std::span<const Slice> backings, Slice scratch = {},
+                           CooperativeOptions options = {});
   Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);
   Batch record_rotation(std::span<const Move>, std::span<const Slice>, Slice scratch);
   // Submits and waits for completion. If supported, returns GPU milliseconds.
@@ -112,7 +123,7 @@ private:
     vk::UniquePipelineLayout layout;
     vk::UniquePipeline program;
   };
-  enum class Shader { dag, direct, move, chain, rotate, shared };
+  enum class Shader { dag, direct, move, chain, rotate, shared, cooperative };
   Buffer allocate(vk::DeviceSize, bool host);
   void validate(Slice slice) const;
   void validate_backings(std::span<const Slice>, Slice scratch = {}) const;
@@ -121,13 +132,14 @@ private:
   void submit(vk::CommandBuffer command, vk::Fence fence);
   Batch begin_batch();
   void end_batch(Batch &batch);
-  const Pipeline &pipeline(Shader, std::uint32_t shared_words, std::uint64_t groups);
+  const Pipeline &pipeline(Shader, std::uint32_t specialization_value, std::uint64_t groups);
 
   vk::UniqueInstance instance_;
   vk::PhysicalDevice physical_;
   vk::UniqueDevice device_;
   vk::Queue queue_;
   vk::UniqueCommandPool commands_;
+  std::map<std::uint32_t, Pipeline> cooperative_pipelines_;
   std::array<Pipeline, 5> pipelines_;
   enum class SharedVariant { wide, small, compact };
   std::map<std::pair<std::uint32_t, SharedVariant>, Pipeline> shared_pipelines_;

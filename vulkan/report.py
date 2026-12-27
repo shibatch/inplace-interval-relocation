@@ -321,11 +321,71 @@ def hybrid_results(folder, extended=False):
     return '\n\n'.join(blocks)
 
 
+def cooperative_results(folder):
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for r in read_csv(folder / 'summary.csv'):
+        if r['status'] != 'ok' or not r['total_ms_median']:
+            raise ValueError(f"Incomplete cooperative measurement for {r['case']}")
+        groups.setdefault(r['device'], {}).setdefault(r['case'], {})[r['profile']] = r
+
+    def wa(row):
+        return f"{(int(row['managed_bytes']) + int(row['scratch_writes'])) / int(row['moved_bytes']):.9f}"
+
+    blocks = []
+    for device, cases in groups.items():
+        totals, timings, traffic_rows, parallel = [], [], [], []
+        for case, profiles in cases.items():
+            base, bands = profiles['auto'], profiles['coop-bands']
+            uniform = profiles.get('coop')
+            totals.append((case, base['route'], metric(base, 'total'), metric(bands, 'total'),
+                           metric(uniform, 'total') if uniform else '—', metric(base, 'gpu'),
+                           metric(bands, 'gpu'), metric(uniform, 'gpu') if uniform else '—'))
+            for label in sorted(profiles):
+                r = profiles[label]
+                timings.append((case, label, *(metric(r, x) for x in ('plan', 'schedule', 'record', 'gpu')),
+                                extents(r, 'gpu'), metric(r, 'total', 'first'), metric(r, 'total'),
+                                extents(r, 'total')))
+                traffic_rows.append((case, label, *(integer(r[k]) for k in (
+                    'managed_bytes', 'scratch_writes', 'peak_scratch', 'metadata_bytes')), wa(r),
+                    integer(r['movement_commands']), integer(r['barriers'])))
+                if not int(r['lane_slots']):
+                    continue
+                fill = int(r['active_lanes']) / int(r['lane_slots'])
+                parallel.append((case, label, *(integer(r[k]) for k in (
+                    'rotations', 'rotation_batches', 'cycle_groups', 'cooperative_groups', 'active_lanes')),
+                    f'{100*fill:.2f}%'))
+        title = 'zero-grant shifts' if folder.name == 'cooperative-shifts' else 'cooperative execution'
+        headers = ('Layout', 'Route', 'Auto', 'Bands', 'Uniform', 'GPU auto', 'GPU bands', 'GPU uniform')
+        if folder.name == 'cooperative-shifts':
+            headers = ('Layout', 'Route', 'Auto', 'Bands', 'GPU auto', 'GPU bands')
+            totals = [r[:4] + r[5:7] for r in totals]
+        blocks.extend((f'### {names[device]} — {title}', table(headers, totals),
+                       details('All profiles and timings (ms)',
+                               table(('Layout', 'Profile', 'Plan', 'Schedule', 'Record', 'GPU',
+                                      'GPU min–max', 'First total', 'Total', 'Total min–max'), timings)),
+                       details('Writes, scratch and command counts',
+                               table(('Layout', 'Profile', 'Managed B', 'Scratch writes B', 'Peak B',
+                                      'Metadata B', 'WA', 'Commands', 'Barriers'), traffic_rows))))
+        if parallel:
+            blocks.append(details('Cooperative shader work assignment',
+                                  table(('Layout', 'Profile', 'Rotations', 'Batches', 'Tail WGs',
+                                         'Logical WGs', 'Active lanes', 'Fill'), parallel)))
+    return '\n\n'.join(blocks)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results', type=Path)
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
+    shifts = args.results / 'cooperative-shifts'
+    if (shifts / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'cooperative-shifts', cooperative_results(shifts))
+    cooperative = args.results / 'cooperative'
+    if (cooperative / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'cooperative', cooperative_results(cooperative))
     extended = args.results / 'extended'
     if (extended / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'extended', hybrid_results(extended, extended=True))

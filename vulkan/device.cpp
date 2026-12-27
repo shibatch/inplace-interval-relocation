@@ -18,6 +18,9 @@ inline constexpr vk::PipelineStageFlags transfer_stage = vk::PipelineStageFlagBi
 inline constexpr auto producer_stages =
     vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost;
 
+constexpr std::uint32_t cooperative_spv[] =
+#include "cooperative.inc"
+;
 constexpr std::uint32_t dag_spv[] =
 #include "relocation_compressed.inc"
 ;
@@ -311,7 +314,7 @@ CompressedRelocationPartition Device::hybrid_schedule(const CompressedRelocation
   return result;
 }
 
-const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t shared_words,
+const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t specialization_value,
                                          std::uint64_t groups) {
   const bool shared = shader == Shader::shared;
   // On Arc A770 (Mesa 26.2.4), 128 lanes intermittently missed writes at high
@@ -322,12 +325,15 @@ const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t shared_wor
   auto variant = SharedVariant::wide;
   if (shared && split_driver_ && groups >= 128)
     variant = groups > 2048 ? SharedVariant::compact : SharedVariant::small;
-  auto &cached = shared ? shared_pipelines_[{shared_words, variant}]
+  const bool cooperative = shader == Shader::cooperative;
+  auto &cached = cooperative ? cooperative_pipelines_[specialization_value]
+                        : shared ? shared_pipelines_[{specialization_value, variant}]
                         : pipelines_[static_cast<std::size_t>(shader)];
   if (cached.program)
     return cached;
   const bool dag = shader == Shader::dag || shader == Shader::direct;
   std::span<const std::uint32_t> code = dag ? std::span<const std::uint32_t>(dag_spv)
+      : cooperative ? std::span<const std::uint32_t>(cooperative_spv)
       : variant == SharedVariant::compact ? std::span<const std::uint32_t>(compact_shared_spv)
       : variant == SharedVariant::small ? std::span<const std::uint32_t>(small_shared_spv)
       : shared ? std::span<const std::uint32_t>(shared_spv)
@@ -338,11 +344,11 @@ const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t shared_wor
   const auto bytes = shader == Shader::chain ? 128u : shader == Shader::rotate ? 64u : 56u;
   const vk::PushConstantRange push(vk::ShaderStageFlagBits::eCompute, 0, bytes);
   cached.layout = device_->createPipelineLayoutUnique({{}, {}, push});
-  const std::uint32_t constant = shared ? shared_words : std::uint32_t(shader == Shader::direct);
-  const vk::SpecializationMapEntry map(shared ? 1 : 0, 0, sizeof(constant));
+  const std::uint32_t constant = (shared || cooperative) ? specialization_value : std::uint32_t(shader == Shader::direct);
+  const vk::SpecializationMapEntry map(cooperative ? 2 : shared ? 1 : 0, 0, sizeof(constant));
   const vk::SpecializationInfo specialization(1, &map, sizeof(constant), &constant);
   const vk::PipelineShaderStageCreateInfo stage({}, vk::ShaderStageFlagBits::eCompute,
-                                               *module, "main", (dag || shared) ? &specialization : nullptr);
+                                               *module, "main", (dag || shared || cooperative) ? &specialization : nullptr);
   cached.program = device_->createComputePipelineUnique({}, {{}, stage, *cached.layout}).value;
   return cached;
 }

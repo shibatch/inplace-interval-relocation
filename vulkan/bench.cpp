@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <string_view>
 
 using namespace relocation_vk;
@@ -16,6 +17,7 @@ struct Profile {
   std::string name;
   Options options;
   bool full = false, rotate = false, shared = false;
+  std::optional<CooperativeOptions> cooperative;
   bool unavailable = false;
 };
 
@@ -39,7 +41,28 @@ Profile profile(std::string_view text) {
   p.options.write_denominator = 1000;
   if (p.options.scratch_bytes % 4 || p.options.write_numerator < 1000)
     throw std::invalid_argument("scratch must be word aligned and amplification at least 1.000");
-  if (p.name == "hybrid")
+  if (p.name.starts_with("coop")) {
+    auto &config = p.cooperative.emplace();
+    if (p.name == "coop-bands")
+      config.words_per_lane = 0;
+    else if (p.name == "coop-dag")
+      p.options.mode = Mode::dag;
+    else if (p.name == "coop-waves")
+      p.options.mode = Mode::waves;
+    else if (p.name == "coop-snapshot")
+      p.options.mode = Mode::snapshot;
+    else if (p.name == "coop-reuse")
+      p.options.mode = Mode::reuse;
+    else if (p.name != "coop") {
+      const auto split = p.name.find('x');
+      if (split == std::string::npos)
+        throw std::invalid_argument("expected coopLANESxWORDS");
+      const auto lanes = number(p.name.substr(4, split-4)), depth = number(p.name.substr(split+1));
+      if (lanes > 128 || depth > 128)
+        throw std::invalid_argument("invalid cooperative configuration");
+      config = {std::uint32_t(lanes), std::uint32_t(depth)};
+    }
+  } else if (p.name == "hybrid")
     p.options.mode = Mode::dag;
   else if (p.name == "shared")
     p.shared = true;
@@ -101,7 +124,7 @@ void skip(const std::string &case_name, unsigned trial, const Profile &p,
   std::cout << csv(case_name) << ',' << csv(p.name) << ',' << trial << ",skipped,,"
             << csv(reason) << ',' << p.options.scratch_bytes << ','
             << p.options.write_numerator;
-  for (int field = 8; field < 33; ++field)
+  for (int field = 8; field < 39; ++field)
     std::cout << ',';
   std::cout << '\n' << std::flush;
 }
@@ -134,7 +157,8 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                "plan_ms,schedule_ms,record_ms,gpu_ms,total_ms,moved_bytes,managed_bytes,scratch_writes,"
                "managed_wa,total_wa,peak_scratch,logical_transfers,copy_commands,copy_regions,dispatches,"
                "barriers,movement_commands,dag_workers,metadata_bytes,chain_dispatches,"
-               "waves,ordered_calls,blocked_repeats,command_bound,shared_bytes_per_group\n";
+               "waves,ordered_calls,blocked_repeats,command_bound,shared_bytes_per_group,rotations,rotation_batches,"
+               "cycle_groups,cooperative_groups,active_lanes,lane_slots\n";
   const auto full = std::accumulate(extents.begin(), extents.end(), std::uint64_t{});
   for (unsigned trial = 0; trial <= rounds; ++trial) {
     for (std::size_t i = 0; i < profiles.size(); ++i) {
@@ -166,6 +190,8 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         // and end guards were written by Scratch before the timer started.
         auto batch = profile.full ? gpu.record_full(moves, fixture.backings(), scratch.lease()) :
                      profile.rotate ? gpu.record_rotation(moves, fixture.backings(), scratch.lease()) :
+                     profile.cooperative ? gpu.record_cooperative(plan, selected, fixture.backings(),
+                                                                   scratch.lease(), *profile.cooperative) :
                      gpu.record(plan, selected, fixture.backings(), scratch.lease());
         const auto recorded = Clock::now();
         const auto elapsed_gpu = gpu.execute(batch);
@@ -173,13 +199,27 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto &counts = batch.counts();
         if (!profile.full)
           check_budget(counts, volume, options);
-        if (!profile.full && !profile.rotate)
+        if (profile.cooperative)
+          require(counts.scratch_writes <= selected.staged_units()*4 &&
+                      counts.managed_bytes == (plan.writes + selected.provisional)*4,
+                  "invalid cooperative traffic");
+        else if (!profile.full && !profile.rotate)
           require(counts.peak_scratch == selected.peak_scratch_units() * 4 &&
                       counts.scratch_writes == selected.staged_units() * 4 &&
                       counts.managed_bytes == (plan.writes + selected.provisional) * 4,
                   "Vulkan benchmark counters disagree with the selected schedule");
         fixture.verify();
         scratch.verify(external); // The focused tests also verify the unused portion inside the grant.
+        // Report the largest declared shared array footprint among movement
+        // shaders. The cooperative kernel has 129 addresses and 128 heads.
+        std::uint64_t shared_bytes = 4 * selected.shared_words;
+        if (counts.cooperative_groups)
+          shared_bytes = 129 * sizeof(std::uint64_t) + 128 * sizeof(std::uint32_t);
+        if (profile.cooperative && counts.dag_workers)
+          shared_bytes = std::max(shared_bytes, 4 * std::min<std::uint64_t>(128, selected.span));
+        if (profile.rotate || selected.overlap_moves || selected.tile_saves ||
+            std::ranges::any_of(selected.program.transfers, [](const auto &t) { return t.overlapping(); }))
+          shared_bytes = 8192;
         const auto route = profile.full ? "full" : profile.rotate ? "rotate" : actual(selected);
         std::string_view reason = selected.program.rejection;
         if (reason.empty())
@@ -202,7 +242,9 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                   << counts.barriers << ',' << counts.movement_commands() << ',' << counts.dag_workers << ','
                   << counts.metadata_bytes << ',' << counts.chain_dispatches << ','
                   << selected.waves.size() << ',' << selected.program.calls << ',' << selected.program.blocks << ','
-                  << selected.command_bound() << ',' << 4 * selected.shared_words << '\n' << std::flush;
+                  << selected.command_bound() << ',' << shared_bytes
+                  << ',' << counts.rotations << ',' << counts.rotation_batches << ',' << counts.cycle_groups
+                  << ',' << counts.cooperative_groups << ',' << counts.active_lanes << ',' << counts.lane_slots << '\n' << std::flush;
       } catch (const vk::OutOfDeviceMemoryError &err) {
         skip(name, trial, profile, err.what());
         profile.unavailable = true;

@@ -1,5 +1,7 @@
 // Vulkan lowering adapted from Vulformer PR #512 (Boost Software License 1.0).
 #include "device.hpp"
+#include "cooperative.hpp"
+#include <cstring>
 #include "checked.hpp"
 #include "compressed_relocation_program.hpp"
 #include "rotation.hpp"
@@ -437,6 +439,75 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
     if (!counts.movement_commands() || counts.movement_commands() > p.command_bound())
       throw std::logic_error("recorded Vulkan commands exceed the schedule bound");
   }
+  end_batch(batch);
+  return batch;
+}
+
+Batch Device::record_cooperative(const CompressedRelocation &plan,
+                                 const CompressedRelocationPartition &p,
+                                 std::span<const Slice> backings, Slice scratch,
+                                 CooperativeOptions options) {
+  if (plan.unit != 4 || !std::has_single_bit(options.lanes) || options.lanes < 16 ||
+      options.lanes > 128 || options.words_per_lane > 128 ||
+      (p.ordered() && (!p.waves.empty() || p.segments || p.scratch)))
+    throw std::invalid_argument("invalid cooperative options or schedule");
+  validate_backings(backings, scratch);
+  if (!plan.writes || p.shared_words)
+    return record(plan, p, backings, scratch);
+  // Temporary operands that vanish during lowering need no device address.
+  // Validate the remaining external writes against the original budget.
+  auto program = cooperative::compile(plan, p, backings, scratch, options);
+  const auto &stats = program.counts;
+  const auto commands = program.steps.size() + p.dag_dispatches() +
+      std::count_if(program.steps.begin(), program.steps.end(), [](auto &s) { return s.tile; });
+  if (!stats.managed_bytes || commands > schedule::max_commands)
+    return record(plan, p, backings, scratch);
+  if (stats.peak_scratch > scratch.size || stats.scratch_writes > p.staged_units()*4 ||
+      stats.peak_scratch > p.peak_scratch_units()*4)
+    throw std::invalid_argument("invalid cooperative scratch extent");
+  const auto scratch_address = stats.peak_scratch ? address(scratch) : 0;
+  auto batch = begin_batch();
+  batch.counts_ = stats;
+  if (stats.metadata_bytes) {
+    batch.cooperative_ = allocate(stats.metadata_bytes, true);
+    auto mapped = device_->mapMemory(*batch.cooperative_.memory_, 0, stats.metadata_bytes);
+    std::memcpy(mapped, program.data.data(), stats.metadata_bytes);
+    device_->unmapMemory(*batch.cooperative_.memory_);
+  }
+  Encoder encoder(*this, batch, true);
+  bool first = true;
+  for (auto &step : program.steps) {
+    if (!first)
+      encoder.dependency();
+    first = false;
+    if (step.words) {
+      Operation op{};
+      const auto delta = (std::max(step.src, step.dst)-std::min(step.src, step.dst))/4;
+      MoveArguments args{step.src, step.dst, scratch_address + p.program.peak*4,
+                         step.words, delta, step.tile};
+      if (!step.tile && delta < 128) {
+        // Too few independent residues to fill a group. Stream one tile
+        // in dependency order using shared stripes, without external cuts.
+        args.tile = step.words;
+        args.phase = 1;
+        encoder.dispatch(Shader::move, args, 1);
+      } else {
+        op.move = args;
+        encoder.copies(std::span(&op, 1), {});
+      }
+    } else {
+      step.args.table = batch.cooperative_.address();
+      step.args.scratch = scratch_address;
+      encoder.dispatch(Shader::cooperative, step.args, step.args.groups, 1, options.lanes);
+    }
+  }
+  if (stats.dag_workers) {
+    bool direct = false;
+    const auto args = encoder.dag_arguments(plan, p, backings, scratch_address, direct);
+    batch.counts_.metadata_bytes += stats.metadata_bytes;
+    encoder.dag(args, direct, !first, std::min<Index>(128, p.span));
+  }
+  encoder.finish();
   end_batch(batch);
   return batch;
 }

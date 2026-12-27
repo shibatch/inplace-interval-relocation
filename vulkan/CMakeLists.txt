@@ -3,7 +3,7 @@ project(relocation_vulkan LANGUAGES CXX)
 
 find_package(Vulkan 1.2 REQUIRED)
 find_program(GLSLC glslc REQUIRED)
-set(shaders relocation_compressed relocation_memmove relocation_chain rotation_tiled)
+set(shaders relocation_compressed relocation_memmove relocation_chain rotation_tiled cooperative)
 set(compiled_shaders)
 foreach(shader IN LISTS shaders)
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${shader}.inc")
@@ -30,7 +30,7 @@ compile_shared_shader(relocation_shared_compact -DSMALL_SHARED_GROUP -DSHORT_CUR
 
 add_library(relocation_vulkan STATIC
   ranges.cpp compressed_relocation.cpp compressed_relocation_program.cpp
-  device.cpp record.cpp ${compiled_shaders})
+  device.cpp record.cpp cooperative.cpp ${compiled_shaders})
 target_compile_features(relocation_vulkan PUBLIC cxx_std_20)
 target_include_directories(relocation_vulkan PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

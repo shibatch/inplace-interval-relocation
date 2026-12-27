@@ -94,6 +94,19 @@ def experiment(cases, suite):
             if name in ('Gaps 64', 'Disjoint copy', 'Right shift 4096 B'):
                 profiles.append(profile('waves'))
             yield name, moves, profiles
+    elif suite == 'cooperative-shifts':
+        for name in ('Right shift 256 B', 'Left shift 256 B'):
+            yield name, cases[name], [profile(mode, 0, 1000) for mode in ('auto', 'coop-bands')]
+    elif suite == 'cooperative':
+        for name, moves in cases.items():
+            modes = ['auto', 'coop-bands']
+            if not name.startswith(('Capture-', 'Left shift', 'Right shift', 'Disjoint copy', 'Equal swap')):
+                modes.append('coop')
+            if name in ('Random 1024', 'Fibonacci swap', 'Random 16', 'Aligned 1024'):
+                modes.extend(('coop32x0', 'coop64x0', 'coop64x1', 'coop128x1'))
+            if name in ('Near-equal swap', 'Coprime rotation'):
+                modes.extend(('dag', 'coop-dag'))
+            yield name, moves, [profile(mode) for mode in modes]
     elif suite == 'extended':
         covered = {name for name, _, _ in experiment(cases, 'hybrid')}
         for name, moves in cases.items():
@@ -219,7 +232,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'controls', 'ablation', 'shared', 'hybrid', 'extended'), default='main')
+    p.add_argument('--suite', choices=('main', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')

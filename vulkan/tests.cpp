@@ -66,6 +66,19 @@ void trial(Device &gpu, std::span<const Move> moves, std::span<const std::uint64
   fixture.verify();
   scratch.verify(counts.peak_scratch);
 
+  for (CooperativeOptions config : {CooperativeOptions{32, 0}, CooperativeOptions{128, 4}}) {
+    fixture.restore();
+    auto grouped = gpu.record_cooperative(plan, selected, fixture.backings(), scratch.lease(), config);
+    const auto stats = grouped.counts();
+    check_budget(stats, plan.writes*4, options);
+    require(stats.active_lanes <= stats.lane_slots && stats.scratch_writes <= counts.scratch_writes,
+            "invalid cooperative counters");
+    scratch.mark_unused(stats.peak_scratch);
+    gpu.execute(grouped);
+    fixture.verify();
+    scratch.verify(stats.peak_scratch);
+  }
+
   // Exercise multiple segments per lane as well as partially filled groups.
   const auto cap = plan.writes > 4096 ? 0u : 32u;
   const auto shared = gpu.shared_schedule(plan, cap);
@@ -101,7 +114,69 @@ std::vector<Move> swap(std::uint64_t left, std::uint64_t right) {
   return {{{0, 0}, {0, right}, left}, {{0, left}, {0, 0}, right}};
 }
 
+// Exercise both meanings of a chain returning to its first address.
+// A sequential scratch write must feed the restore, whereas a rotation
+// needs the original first word. Neither may read uninitialized scratch.
+void cooperative_cases(Device &gpu) {
+  using Partition = CompressedRelocationPartition;
+  const std::array<std::uint64_t, 1> sizes{2048};
+  const auto transfer = [](std::size_t src, std::size_t dst, std::size_t bytes,
+                           bool read, bool write) {
+    return Partition::Transfer{Move{{0, src}, {0, dst}, bytes}, read, write};
+  };
+  const auto exchange = swap(256, 256);
+  Fixture f(gpu, exchange, sizes);
+  auto plan = gpu.plan(exchange, f.backings());
+  Partition p;
+  p.program.managed = plan.writes;
+  p.program.saved = p.program.peak = 64;
+  p.program.calls = 3;
+  p.program.transfers = {transfer(0, 0, 256, false, true),
+                         transfer(256, 0, 256, false, false),
+                         transfer(0, 256, 256, true, false)};
+  Scratch scratch(gpu, 256);
+  for (unsigned stages : {1, 2}) {
+    p.program.stages = stages;
+    f.restore();
+    auto work = gpu.record_cooperative(plan, p, f.backings(), scratch.lease(), {64, 0});
+    require(work.counts().scratch_writes == (stages == 1 ? 256 : 0),
+            "unexpected copy-chain scratch traffic");
+    scratch.mark_unused(work.counts().peak_scratch);
+    gpu.execute(work);
+    f.verify();
+    scratch.verify(work.counts().peak_scratch);
+  }
+
+  // A 257-word cycle with a partial last WG. Use only the resulting peak.
+  const auto rotation = swap(1024, 4);
+  Fixture ring(gpu, rotation, sizes);
+  plan = gpu.plan(rotation, ring.backings());
+  p.program.stages = 1;
+  p.program.managed = p.program.saved = p.program.peak = 257;
+  p.program.transfers = {transfer(0, 0, 1028, false, true),
+                         transfer(0, 4, 1024, true, false),
+                         transfer(1024, 0, 4, true, false)};
+  for (unsigned lanes : {16, 32, 64, 128}) {
+    const auto groups = 256 / (lanes*2) + 1;
+    Scratch heads(gpu, groups*4);
+    ring.restore();
+    auto work = gpu.record_cooperative(plan, p, ring.backings(), heads.lease(), {lanes, 2});
+    require(work.counts().cycle_groups == groups && work.counts().active_lanes == 129 &&
+            work.counts().peak_scratch == groups*4 && work.counts().dispatches == 2,
+            "incorrect cooperative cycle geometry");
+    gpu.execute(work);
+    ring.verify();
+    heads.verify(groups*4);
+  }
+  try {
+    gpu.record_cooperative(plan, p, ring.backings(), {}, {128, 2});
+    throw std::logic_error("accepted missing external boundary words");
+  } catch (const std::invalid_argument &) {
+  }
+}
+
 void directed(Device &gpu, Coverage &seen) {
+  cooperative_cases(gpu);
   const std::array<std::uint64_t, 2> small{4096, 4096};
   const std::array mixed{Move{{0, 0}, {1, 0}, 16}, Move{{1, 0}, {0, 4}, 16},
                          Move{{0, 24}, {1, 64}, 40}, Move{{1, 64}, {0, 24}, 40},

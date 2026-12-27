@@ -138,6 +138,51 @@ The default wave budget ranges from 128 to 256 based on the open volume. If the 
 
 The measurements compare the sample's cursor, automatic route and full-buffer snapshot. Full uses separate scratch large enough to copy all backings within the declared slice extents. The specialized Rotate route is limited to adjacent two-block exchanges. Forced Snapshot, Reuse and Wave profiles can select the cursor when their eligibility conditions fail. Read the recorded route and reason to distinguish those runs.
 
+## Cooperative execution
+
+`Device::record_cooperative` records an alternative implementation of the schedule returned by `choose_execution`. It accepts the same backing slices and external scratch. The default recorder and `auto` selection are unchanged. To compare them, restore the input before each run. Replace the schedule, recording and execution lines of the minimal example with:
+
+```cpp
+  Options options{.scratch_bytes = 1u << 20};
+  const auto schedule = plan.choose_execution(options);
+  auto temporary = gpu.buffer(options.scratch_bytes);
+  CooperativeOptions config{.lanes = 128, .words_per_lane = 0};
+  auto work = gpu.record_cooperative(plan, schedule, backings, Slice(temporary), config);
+  const auto counts = work.counts();
+  const auto gpu_ms = gpu.execute(work);
+```
+
+| Setting | Effect |
+| --- | --- |
+| `lanes` | 16, 32, 64 or 128 invocations per cooperative workgroup, default 128. The existing Move and compressed DAG shaders keep their own workgroup sizes. |
+| `words_per_lane = 0` | **Bands** keeps interval descriptors throughout execution. This avoids expanding the final permutation on the CPU. |
+| `words_per_lane = 1…128` | **Uniform** tries to divide the final permutation into equal-length pieces, default four words per lane. Ineligible programs keep their interval descriptors. |
+
+The recorder takes the following steps.
+
+1. **Reuse and short cycles.** Recognize runs of equal-width, disjoint bands that rotate through a temporary slot. Each lane holds the original first word in a register. The workgroup loads one shared address list for all its lanes. A dispatch combines independent rotations until another operation touches an occupied band. Removing a slot requires that later scratch reads have a fresh writer. The recorder retains provisional backing writes and stage dependencies.
+2. **Snapshot and general chains.** Group independent transfer chains into a dispatch. Ordinary ordered chains that return to the first destination read the value just stored there. This differs from a rotation, which needs its old value. Uniform can additionally transform a final snapshot into cycles if its sources and destinations form the same permutation and the new boundary saves fit the original budget. Host reconstruction is limited to 1,048,576 managed words and 1,048,576 saved words. The compiler checks each source before using it, rejects conflicting destinations and leaves other layouts in Bands form.
+3. **Uniform boundaries.** Each workgroup takes up to `lanes * words_per_lane` consecutive edges of a cycle. If a cycle spans groups, a first dispatch saves one word for each cut in external scratch. After a device dependency each group saves its internal heads in shared memory. All lanes finish reading heads before any lane writes. The last store of a piece never reads the next piece's source.
+4. **Reverse waves.** Nonoverlapping copies within a wave share the same descriptor mechanism. Separate waves retain their barriers. Overlapping Moves use the existing two-pass shared tile implementation when external cuts are available. With no cuts and fewer than 128 independent residues, a single group streams 8 KiB shared stripes in dependency order. Larger untiled shifts keep the residue shader. When cycles remain, the DAG runs after the waves.
+5. **DAG.** A partition consisting entirely of short direct cycles uses the batched rotation kernel. Other partitions keep the compressed traversal with shared boundary words within groups and external saves at inter-group cuts. Passing an explicit shared or hybrid schedule preserves that schedule. Full and Rotate remain separate comparison methods.
+
+The original schedule peak is a sufficient scratch allocation. `counts.peak_scratch` and `counts.scratch_writes` describe the recorded commands, which can require less storage and fewer external writes. `counts.metadata_bytes` includes the device address lists. Descriptor generation, metadata allocation and recording are timed together in **Record**. If the recorder cannot establish scratch initialization or would exceed the command ceiling, it uses the original recorder before submission.
+
+`counts.cooperative_groups` counts logical movement tiles, including `cycle_groups` for the uniform tail. Above the device dispatch cap, a physical group processes multiple tiles in strides. `active_lanes / lane_slots` measures the fraction of assigned lanes with a nonempty piece, summed across these logical tiles. It excludes save dispatches, the existing Move and DAG shaders and hardware scheduling effects. `rotations` and `rotation_batches` count complete rotations and the dispatches carrying them.
+
+### Measure cooperative execution
+
+```sh
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
+  --device 0 --device 1 --archive interval_relocation_reproduction.zip \
+  --suite cooperative --rounds 3 --output results/cooperative
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
+  --device 0 --device 1 --suite cooperative-shifts --rounds 3 --output results/cooperative-shifts
+python3 vulkan/report.py results
+```
+
+The CLI names are `coop-bands` (128 lanes, interval form), `coop` (128 lanes, four words per lane), and `coop64x1` for example (64 lanes, one word per lane). `coop-dag`, `coop-waves`, `coop-snapshot` and `coop-reuse` request the corresponding scheduler mode. Pass the same grant and WA limit as for the ordinary recorder. See the [cooperative results](../VULKAN_BENCHMARKS.md#cooperative-execution) for timings and coverage.
+
 ## Shared memory comparison
 
 Use the same compressed plan with an optional per-workgroup byte cap.
