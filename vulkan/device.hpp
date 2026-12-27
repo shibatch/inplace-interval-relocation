@@ -119,12 +119,14 @@ public:
   Batch record_cooperative(const CompressedRelocation &, const CompressedRelocationPartition &,
                            std::span<const Slice> backings, Slice scratch = {},
                            CooperativeOptions options = {});
+  Batch record_copy(std::span<const Slice>, Slice destination);
   Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);
   Batch record_rotation(std::span<const Move>, std::span<const Slice>, Slice scratch);
   // Submits and waits for completion. If supported, returns GPU milliseconds.
   std::optional<double> execute(Batch &);
 
 private:
+  Batch record_snapshot(std::span<const Move>, std::span<const Slice>, Slice, bool copy_only);
   friend class Encoder;
   struct Pipeline {
     vk::UniquePipelineLayout layout;

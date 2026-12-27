@@ -89,7 +89,7 @@ def experiment(cases, suite):
             yield name, moves, [profile('auto'), profile('standard')]
     elif suite == 'auto-full':
         for name, moves in cases.items():
-            yield name, moves, [profile('auto'), profile('full')]
+            yield name, moves, [profile('auto'), profile('full'), profile('copy')]
     elif suite == 'main':
         for name, moves in cases.items():
             profiles = [profile(mode) for mode in ('auto', 'dag', 'full')]
@@ -162,7 +162,7 @@ def verify_trials(rows, profiles, rounds):
     expected = {tuple(p.split(':')) for p in profiles}
 
     def condition(profile, grant, wa):
-        return ('full',) if profile == 'full' else (profile, grant, wa)
+        return (profile,) if profile in ('full', 'copy') else (profile, grant, wa)
 
     grouped = {condition(*p): [] for p in expected}
     for row in rows:

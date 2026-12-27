@@ -231,8 +231,9 @@ def shared_results(folder):
 def rtx_comparison(trials, devices):
     cases = {}
     routes = {}
+    traffic = {}
     for row in trials:
-        if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full'):
+        if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full', 'copy'):
             continue
         if row['status'] != 'ok' or row['trial'] == '0':
             continue
@@ -245,12 +246,14 @@ def rtx_comparison(trials, devices):
             method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
                 row['route'], row['route'].capitalize())
             routes[key] = method + (' + Bands' if row.get('recorder') == 'bands' else '')
+        if row['profile'] == 'copy':
+            traffic[key] = int(row['scratch_writes']), int(row['moved_bytes'])
         profiles = cases.setdefault(key, {})
-        profiles.setdefault(row['profile'], []).append((plan, execute))
+        profiles.setdefault(row['profile'], []).append((plan, execute, row['gpu_ms']))
 
-    lines = []
+    lines, copies = [], []
     for key, profiles in sorted(cases.items()):
-        if 'auto' not in profiles or 'full' not in profiles:
+        if len(profiles) != 3:
             continue
         times = []
         for phase in (0, 1):
@@ -261,9 +264,20 @@ def rtx_comparison(trials, devices):
                 faster = medians.index(min(medians))
                 pair[faster] = f'**{pair[faster]}**'
             times.extend(pair)
-        lines.append((key[1], routes[key], *times))
+        copy = profiles['copy']
+        record = statistics.median(sample[0] for sample in copy)
+        execute = statistics.median(sample[1] for sample in copy)
+        gpu = [float(sample[2]) for sample in copy if sample[2]]
+        size, moved = traffic[key]
+        lines.append((key[1], routes[key], *times, f'{execute:,.3f}'))
+        copies.append((key[1], f'{size:,}', f'{moved:,}', f'{size + moved:,}',
+                       f'{record:.4f}', f'{execute:.3f}',
+                       f'{statistics.median(gpu):.3f}' if gpu else '—'))
     if lines:
-        return table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec', 'Full Exec'), lines)
+        return (table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec', 'Full Exec',
+                       'Copy Exec'), lines),
+                table(('Layout', 'Copy bytes', 'Moved bytes', 'Full bytes', 'Copy Plan',
+                       'Copy Exec', 'Copy GPU'), copies))
 
 
 def hybrid_results(folder, extended=False):
@@ -446,8 +460,6 @@ def main():
     if (shared / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'shared', shared_results(shared))
     paired = args.results / 'auto-full'
-    if not (paired / 'trials.csv').is_file():
-        paired = args.results / 'main'
     if (paired / 'trials.csv').is_file():
         names = dict(line.split('\t', 1) for line in
                      json.loads((paired / 'environment.json').read_text())['devices'])
@@ -455,7 +467,8 @@ def main():
                    for dev, name in names.items()}
         comparison = rtx_comparison(read_csv(paired / 'trials.csv'), devices)
         if comparison:
-            update(ROOT / 'README.md', 'vulkan', comparison)
+            update(ROOT / 'README.md', 'vulkan', comparison[0])
+            update(ROOT / 'VULKAN_BENCHMARKS.md', 'copy', comparison[1])
     if not (args.results / 'main' / 'summary.csv').is_file():
         return
     env = json.loads((args.results / 'main' / 'environment.json').read_text())

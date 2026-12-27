@@ -580,14 +580,23 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
   return batch;
 }
 
+Batch Device::record_copy(std::span<const Slice> backings, Slice destination) {
+  return record_snapshot({}, backings, destination, true);
+}
+
 Batch Device::record_full(std::span<const Move> requested, std::span<const Slice> backings,
                           Slice scratch) {
+  return record_snapshot(requested, backings, scratch, false);
+}
+
+Batch Device::record_snapshot(std::span<const Move> requested, std::span<const Slice> backings,
+                              Slice scratch, bool copy_only) {
   validate_backings(backings, scratch);
   for (const auto &move : requested)
     check_move_extents(move, backings);
   const auto moves = normalize_moves(requested, 4);
   auto batch = begin_batch();
-  if (!moves.empty()) {
+  if (copy_only || !moves.empty()) {
     std::vector<Index> offsets;
     Index total = 0;
     std::vector<Operation> ops;

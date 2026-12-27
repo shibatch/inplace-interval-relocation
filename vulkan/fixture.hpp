@@ -68,10 +68,11 @@ public:
       gpu_.upload(Slice(buffers_[id]), original_[id].data());
   }
 
-  void verify() {
+  void verify(Slice copy = {}) {
+    auto offset = copy.offset;
     constexpr std::size_t window = 16 * 1024 * 1024 / sizeof(std::uint32_t);
     for (std::size_t id = 0; id < buffers_.size(); ++id) {
-      const auto &expected = expected_[id];
+      const auto &expected = copy.buffer ? original_[id] : expected_[id];
       for (std::size_t i = 0; i < expected.size();) {
         const auto words = std::min(window, expected.size() - i);
         readback_.resize(words);
@@ -81,6 +82,17 @@ public:
           throw std::runtime_error("Vulkan byte oracle mismatch in backing " + std::to_string(id) +
                                    " at word " + std::to_string(mismatch.second - expected.begin()));
         i += words;
+      }
+      if (copy.buffer) {
+        for (std::size_t i = 0; i < views_[id].size / 4;) {
+          const auto words = std::min<std::size_t>(window, views_[id].size / 4 - i);
+          readback_.resize(words);
+          gpu_.download({*copy.buffer, offset, words * 4}, readback_.data());
+          require(std::equal(readback_.begin(), readback_.end(), expected.begin() + guard / 4 + i),
+                  "snapshot copy mismatch");
+          offset += words * 4;
+          i += words;
+        }
       }
     }
   }

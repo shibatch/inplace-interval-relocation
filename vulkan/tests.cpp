@@ -422,6 +422,25 @@ void directed(Device &gpu, Coverage &seen) {
   trial(gpu, alternating, two_backings, {.mode = Mode::waves, .scratch_bytes = 4096}, seen);
   const std::array independent{Move{{0, 0}, {0, 4}, 65536}, Move{{1, 256}, {1, 0}, 65536}};
   trial(gpu, independent, two_backings, {.scratch_bytes = 4096}, seen);
+  {
+    Fixture source(gpu, independent, two_backings);
+    const auto bytes = two_backings[0] + two_backings[1];
+    Scratch destination(gpu, bytes);
+    source.restore();
+    auto short_slice = destination.lease();
+    short_slice.size -= 4;
+    try {
+      gpu.record_copy(source.backings(), short_slice);
+      throw std::logic_error("accepted an undersized copy destination");
+    } catch (const std::invalid_argument &) {
+    }
+    auto raw = gpu.record_copy(source.backings(), destination.lease());
+    require(raw.counts().scratch_writes == bytes && !raw.counts().managed_bytes &&
+                raw.counts().logical_transfers == 2, "raw copy traffic mismatch");
+    gpu.execute(raw);
+    source.verify(destination.lease());
+    destination.verify(bytes);
+  }
   const auto rotation = swap(3072, 3080);
   Fixture fixture(gpu, rotation, large);
   Scratch full(gpu, large.front());

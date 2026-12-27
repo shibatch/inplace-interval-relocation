@@ -194,7 +194,7 @@ The original schedule peak is a sufficient scratch allocation. `counts.peak_scra
 
 ### Measure automatic selection
 
-The `selection` suite compares Auto with `standard` using the same wave generator. The `auto-full` suite refreshes the top-level comparison. Both accept `--archive` for the capture inputs. The CSV `recorder` field identifies the selected implementation separately from the schedule in `route`.
+The `selection` suite compares Auto with `standard` using the same wave generator. The `auto-full` suite measures Auto, Full and a single device-to-device copy (Copy). `Device::record_copy(backings, destination)` packs the complete backing slices in order into a disjoint destination, using the same transfer commands as the first phase of `record_full`. A driver may split a transfer into multiple regions. The benchmark verifies both the packed destination and the unchanged source buffers. For Copy, CSV `scratch_writes` gives the copy size. The CSV WA denominator remains the layout’s nonidentity byte count, even though Copy alone does not relocate data. Both accept `--archive` for the capture inputs. The CSV `recorder` field identifies the selected implementation separately from the schedule in `route`.
 
 ```sh
 python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 --device 1 \
@@ -286,6 +286,6 @@ python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
 python3 vulkan/report.py results
 ```
 
-Run the shared and hybrid commands above in the same results directory for the complete comparison. The extended suite covers all main layouts outside the hybrid sweep. For the three captures the 512 B hybrid grant produces the same partition as the other two settings, so the driver times this setting alone. The root README reports the paired Auto and Full timings on RTX 5060 Ti, using the main suite when no separate `auto-full` results are present. The shared and hybrid profiles explicitly request DAG traversal and bypass automatic route selection.
+Run the shared and hybrid commands above in the same results directory for the complete comparison. The extended suite covers all main layouts outside the hybrid sweep. For the three captures the 512 B hybrid grant produces the same partition as the other two settings, so the driver times this setting alone. The root README reports Auto, Full and Copy timings on RTX 5060 Ti from the `auto-full` suite. The shared and hybrid profiles explicitly request DAG traversal and bypass automatic route selection.
 
 The driver writes per-trial CSV, independent medians and ranges, exact input lists, environment information, and skipped or failed conditions. Device numbering depends on the installed ICDs. On Linux, prefix the benchmark commands with `taskset -c <cpu>` to match the single-host-CPU timing setup. Use `--layout` to select individual inputs. See [VULKAN_BENCHMARKS.md](../VULKAN_BENCHMARKS.md) for the timings and measurement boundaries.

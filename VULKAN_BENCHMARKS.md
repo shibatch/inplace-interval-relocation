@@ -2,6 +2,75 @@
 
 The [Vulkan sample](vulkan/README.md) describes the build, API, device requirements, and reproduction commands. These measurements use the standalone port of Vulformer [PR #512](https://github.com/shibatch/vulformer/pull/512).
 
+## Single-copy baseline on the RTX 5060 Ti
+
+The [README comparison](README.md#auto-vs-full-on-the-rtx-5060-ti) and this table use the same run of the `auto-full` suite. Each layout has one warm-up and three timed trials per method, rotating the order. Other suites below were measured separately.
+
+**Copy bytes** is the sum of backing extents, including gaps. **Full bytes** adds the nonidentity intervals written to their destinations (**Moved bytes**). Each column counts bytes written. The same number of bytes is read. Copy leaves the data in a separate buffer, so it does not perform the relocation.
+
+Times are medians in ms. Copy Plan records the commands, Copy Exec includes submission and waiting for completion, and Copy GPU uses device timestamps. Allocation, input restoration and verification are outside the timers.
+
+<!-- copy:start -->
+
+| Layout | Copy bytes | Moved bytes | Full bytes | Copy Plan | Copy Exec | Copy GPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | 96,165,888 | 96,165,888 | 192,331,776 | 0.2921 | 0.525 | 0.477 |
+| Aligned 256 seed 20261226 | 22,925,312 | 22,925,312 | 45,850,624 | 0.2168 | 0.139 | 0.093 |
+| Aligned 256 seed 20261227 | 22,282,240 | 22,282,240 | 44,564,480 | 0.2205 | 0.131 | 0.091 |
+| Aligned 256 seed 512 | 22,892,544 | 22,892,544 | 45,785,088 | 0.2187 | 0.135 | 0.093 |
+| Capture-109 | 4,684,786,160 | 4,072,341,504 | 8,757,127,664 | 0.2870 | 23.924 | 23.734 |
+| Capture-254 | 4,700,110,720 | 4,023,140,352 | 8,723,251,072 | 0.2921 | 23.905 | 23.840 |
+| Capture-261 | 4,710,796,288 | 4,027,624,448 | 8,738,420,736 | 0.2899 | 24.087 | 23.897 |
+| Coprime rotation | 16,777,212 | 16,777,212 | 33,554,424 | 0.2215 | 0.282 | 0.243 |
+| Disjoint copy | 33,554,432 | 16,777,216 | 50,331,648 | 0.2265 | 0.193 | 0.157 |
+| Equal swap | 134,217,728 | 134,217,728 | 268,435,456 | 0.2304 | 0.708 | 0.669 |
+| Fibonacci swap | 96,631,268 | 96,631,268 | 193,262,536 | 0.2941 | 1.557 | 1.511 |
+| Gaps 64 | 148,443,804 | 146,407,780 | 294,851,584 | 0.2877 | 2.365 | 2.319 |
+| Left shift 1048576 B | 68,157,440 | 67,108,864 | 135,266,304 | 0.2731 | 0.380 | 0.336 |
+| Left shift 256 B | 67,109,120 | 67,108,864 | 134,217,984 | 0.2321 | 0.371 | 0.331 |
+| Left shift 4096 B | 67,112,960 | 67,108,864 | 134,221,824 | 0.2312 | 0.373 | 0.332 |
+| Near-equal swap | 134,217,732 | 134,217,732 | 268,435,464 | 0.2285 | 2.137 | 2.097 |
+| Random 1024 | 2,220,906,456 | 2,220,906,456 | 4,441,812,912 | 0.2859 | 18.158 | 18.100 |
+| Random 16 | 36,833,928 | 36,833,928 | 73,667,856 | 0.2884 | 0.348 | 0.304 |
+| Random 256 | 545,462,628 | 545,462,628 | 1,090,925,256 | 0.2866 | 8.560 | 8.511 |
+| Random 64 | 126,967,976 | 126,967,976 | 253,935,952 | 0.2880 | 1.074 | 1.031 |
+| Random 64 seed 20261226 | 5,814,388 | 5,814,388 | 11,628,776 | 0.2189 | 0.133 | 0.087 |
+| Random 64 seed 20261227 | 5,650,576 | 5,650,576 | 11,301,152 | 0.2137 | 0.070 | 0.023 |
+| Random 64 seed 512 | 5,617,308 | 5,617,308 | 11,234,616 | 0.2211 | 0.128 | 0.083 |
+| Right shift 1048576 B | 68,157,440 | 67,108,864 | 135,266,304 | 0.2686 | 0.386 | 0.342 |
+| Right shift 256 B | 67,109,120 | 67,108,864 | 134,217,984 | 0.2279 | 0.375 | 0.337 |
+| Right shift 4096 B | 67,112,960 | 67,108,864 | 134,221,824 | 0.2277 | 0.376 | 0.335 |
+| Single cycle | 16,777,216 | 16,777,216 | 33,554,432 | 0.2233 | 0.105 | 0.065 |
+| Skew swap | 67,108,868 | 67,108,868 | 134,217,736 | 0.2298 | 1.092 | 1.052 |
+| Three blocks | 123,033,016 | 123,033,016 | 246,066,032 | 0.2838 | 1.041 | 0.996 |
+
+<!-- copy:end -->
+
+### Why Skew swap has a slow Copy time
+
+Skew swap exchanges adjacent blocks of 64 MiB and 4 B. The last word moves to the front and every other word shifts right by 4 B. There are no gaps. Auto writes all 67,108,868 bytes to the backing buffer and 1,048,324 bytes to external scratch.
+
+A separate RTX 5060 Ti test varied only the length of a single copy region. Both buffer offsets stayed at 128 B. Each time is the median of seven timed runs after one warm-up.
+
+| Bytes beyond 64 MiB | Copy Exec (ms) | Copy GPU (ms) |
+| --- | --- | --- |
+| 0 | 0.374 | 0.335 |
+| 4 | 1.086 | 1.049 |
+| 8 | 0.585 | 0.546 |
+| 12 | 1.087 | 1.050 |
+| 16 | 0.373 | 0.335 |
+
+The GPU time depends strongly on the copy length modulo 16 on this device and driver. The measurements do not identify the internal driver path. Copy provides a reference for the exact buffer length, so a relocation using a different mix of transfers and compute shaders can finish faster.
+
+To repeat the sweep with the benchmark binary, use a shift fixture to set the backing extent. The `copy` profile ignores the shift itself.
+
+```sh
+for extra in 0 4 8 12 16; do
+  printf '1\n0 0 0 4 %s\n' "$((67108864 + extra - 4))" |
+    build-vulkan/relocation_vk_bench 0 7 "size+$extra" copy:1048576:2000
+done
+```
+
 ## Automatic recorder selection
 
 The selection suite compares two ways of recording the same schedule. **Standard** keeps the original recorder. **Auto** can use Bands to combine independent operations. Both use the same incremental wave generator, a 1 MiB external grant and a WA limit of 2. Rows marked **+ Bands** used the cooperative recorder. Standard and Auto alternate over three timed repeats after a first run. Times are medians in milliseconds from planning through fence completion. Schedule is part of that total.

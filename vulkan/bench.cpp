@@ -16,7 +16,7 @@ using Clock = std::chrono::steady_clock;
 struct Profile {
   std::string name;
   Options options;
-  bool full = false, rotate = false, shared = false;
+  bool full = false, copy = false, rotate = false, shared = false;
   std::optional<CooperativeOptions> cooperative;
   bool unavailable = false;
 };
@@ -76,6 +76,8 @@ Profile profile(std::string_view text) {
     p.options.mode = Mode::reuse;
   else if (p.name == "waves")
     p.options.mode = Mode::waves;
+  else if (p.name == "copy")
+    p.copy = true;
   else if (p.name == "full")
     p.full = true;
   else if (p.name == "rotate")
@@ -166,7 +168,8 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
       if (profile.unavailable)
         continue;
       const auto &options = profile.options;
-      const auto capacity = profile.full ? full : options.scratch_bytes;
+      const bool snapshot = profile.full || profile.copy;
+      const auto capacity = snapshot ? full : options.scratch_bytes;
       if (!profile.shared && (capacity > gpu.info().device_heap_bytes ||
                               full > gpu.info().device_heap_bytes - capacity)) {
         skip(name, trial, profile, "combined backing and scratch exceed the device-local heap");
@@ -178,17 +181,18 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         Scratch scratch(gpu, external);
         fixture.restore();
         const auto start = Clock::now();
-        const auto plan = profile.full || profile.rotate ? CompressedRelocation{} :
+        const auto plan = snapshot || profile.rotate ? CompressedRelocation{} :
                          gpu.plan(moves, fixture.backings());
         const auto reduced = Clock::now();
-        const auto selected = profile.full || profile.rotate ? CompressedRelocationPartition{} :
+        const auto selected = snapshot || profile.rotate ? CompressedRelocationPartition{} :
                              profile.shared ? gpu.shared_schedule(plan, capacity) :
                              profile.name == "hybrid" ? gpu.hybrid_schedule(plan, options) :
                              plan.choose_execution(options);
         const auto scheduled = Clock::now();
         // Guard restoration is outside the timed section. The initial begin
         // and end guards were written by Scratch before the timer started.
-        auto batch = profile.full ? gpu.record_full(moves, fixture.backings(), scratch.lease()) :
+        auto batch = profile.copy ? gpu.record_copy(fixture.backings(), scratch.lease()) :
+                     profile.full ? gpu.record_full(moves, fixture.backings(), scratch.lease()) :
                      profile.rotate ? gpu.record_rotation(moves, fixture.backings(), scratch.lease()) :
                      profile.cooperative ? gpu.record_cooperative(plan, selected, fixture.backings(),
                                                                    scratch.lease(), *profile.cooperative) :
@@ -197,18 +201,22 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto elapsed_gpu = gpu.execute(batch);
         const auto finished = batch.completed_at();
         const auto &counts = batch.counts();
-        if (!profile.full)
+        if (!snapshot)
           check_budget(counts, volume, options);
         if (counts.cooperative)
           require(counts.scratch_writes <= selected.staged_units()*4 &&
                       counts.managed_bytes == (plan.writes + selected.provisional)*4,
                   "invalid cooperative traffic");
-        else if (!profile.full && !profile.rotate)
+        else if (!snapshot && !profile.rotate)
           require(counts.peak_scratch == selected.peak_scratch_units() * 4 &&
                       counts.scratch_writes == selected.staged_units() * 4 &&
                       counts.managed_bytes == (plan.writes + selected.provisional) * 4,
                   "Vulkan benchmark counters disagree with the selected schedule");
-        fixture.verify();
+        if (snapshot)
+          require(counts.peak_scratch == full && counts.scratch_writes == full &&
+                      counts.managed_bytes == (profile.copy ? 0 : volume),
+                  "invalid snapshot traffic");
+        fixture.verify(profile.copy ? scratch.lease() : Slice{});
         scratch.verify(external); // The focused tests also verify the unused portion inside the grant.
         // Report the largest declared shared array footprint among movement
         // shaders. The cooperative kernel has 129 addresses and 128 heads.
@@ -220,16 +228,16 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         if (profile.rotate || selected.overlap_moves || selected.tile_saves ||
             std::ranges::any_of(selected.program.transfers, [](const auto &t) { return t.overlapping(); }))
           shared_bytes = 8192;
-        const auto route = profile.full ? "full" : profile.rotate ? "rotate" : actual(selected);
+        const auto route = snapshot ? profile.name : profile.rotate ? "rotate" : actual(selected);
         std::string_view reason = selected.program.rejection;
         if (reason.empty())
           reason = selected.fallback_reason.empty() ? selected.lowering_reason : selected.fallback_reason;
         std::cout << csv(name) << ',' << csv(profile.name) << ',' << trial << ",ok,"
                   << csv(route) << ',' << csv(reason) << ',' << capacity << ','
-                  << (profile.full ? 0 : options.write_numerator) << ','
+                  << (snapshot ? 0 : options.write_numerator) << ','
                   << std::fixed << std::setprecision(6)
-                  << (profile.full || profile.rotate ? 0 : ms(start, reduced)) << ','
-                  << (profile.full || profile.rotate ? 0 : ms(reduced, scheduled)) << ','
+                  << (snapshot || profile.rotate ? 0 : ms(start, reduced)) << ','
+                  << (snapshot || profile.rotate ? 0 : ms(reduced, scheduled)) << ','
                   << ms(scheduled, recorded) << ',';
         if (elapsed_gpu)
           std::cout << *elapsed_gpu;
