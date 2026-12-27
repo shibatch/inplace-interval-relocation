@@ -14,10 +14,9 @@ enum class Mode { automatic, dag, snapshot, reuse, waves };
 struct Options {
   Mode mode = Mode::automatic;
   std::uint64_t scratch_bytes = 0, write_numerator = 2, write_denominator = 1;
-  // Zero uses the open-volume-dependent bound from PR #512.
-  std::uint32_t wave_limit = 0;
   bool fixed_checkpoints = false, chain_dispatch = true, repeat_blocking = true;
   bool boundary_staging = true, logical_command_limit = false;
+  bool automatic_bands = true;
 };
 
 struct CompressedRelocationPartition {
@@ -72,7 +71,9 @@ struct CompressedRelocationPartition {
   std::uint64_t peak_scratch_units() const noexcept {
     return std::max(scratch, program.peak + tile_peak);
   }
+  std::uint32_t shared_words = 0;
   bool closed_only = false;
+  bool prefer_bands = false;
   std::uint64_t limit = 1, scratch = 0, segments = 0, longest = 0, span = 0;
 };
 

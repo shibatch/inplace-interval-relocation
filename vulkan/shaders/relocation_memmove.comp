@@ -2,8 +2,16 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
-layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
-    uint value;
+// The host supplies all lengths and offsets in units of one element.
+#ifdef QUAD
+#define Element uvec4
+#define ELEMENT_BYTES 16
+#else
+#define Element uint
+#define ELEMENT_BYTES 4
+#endif
+layout(buffer_reference, std430, buffer_reference_align = ELEMENT_BYTES) coherent buffer Word {
+    Element value;
 };
 layout(push_constant) uniform Move {
     uint64_t src;
@@ -17,15 +25,15 @@ layout(push_constant) uniform Move {
 layout(local_size_x = 128) in;
 
 // Traverse right shifts backwards so that both directions have the same
-// dependency order. Form a full device address before each scalar access.
+// dependency order. Form a full device address before each access.
 uint64_t offset_bytes(uint64_t i) {
-    return 4ul * (args.dst > args.src ? args.words - 1ul - i : i);
+    return uint64_t(ELEMENT_BYTES) * (args.dst > args.src ? args.words - 1ul - i : i);
 }
 
 // Each invocation loads several consecutive stripes before synchronization.
 // Keep the shared-memory footprint at 8 KiB per workgroup.
-const uint stripe_words = 2048u;
-shared uint stripe[stripe_words];
+const uint stripe_words = 8192u / ELEMENT_BYTES;
+shared Element stripe[stripe_words];
 
 void main() {
     if (args.tile == 0ul) {
@@ -35,7 +43,7 @@ void main() {
              chain += uint64_t(gl_NumWorkGroups.x) * 128ul) {
             for (uint64_t i = chain; i < args.words; i += args.delta) {
                 uint64_t offset = offset_bytes(i);
-                uint value = Word(args.src + offset).value;
+                Element value = Word(args.src + offset).value;
                 Word(args.dst + offset).value = value;
             }
         }
@@ -48,7 +56,7 @@ void main() {
         for (uint64_t j = gl_GlobalInvocationID.x; j < boundaries * args.delta;
              j += uint64_t(gl_NumWorkGroups.x) * 128ul) {
             uint64_t i = (j / args.delta + 1ul) * args.tile - args.delta + j % args.delta;
-            Word(args.scratch + 4ul * j).value = Word(args.src + offset_bytes(i)).value;
+            Word(args.scratch + uint64_t(ELEMENT_BYTES) * j).value = Word(args.src + offset_bytes(i)).value;
         }
         return;
     }
@@ -62,7 +70,7 @@ void main() {
             for (uint j = lane; j < count; j += gl_WorkGroupSize.x) {
                 uint64_t i = base + j;
                 if (i >= saved)
-                    stripe[j] = Word(args.scratch + 4ul * (t * args.delta + (i - saved))).value;
+                    stripe[j] = Word(args.scratch + uint64_t(ELEMENT_BYTES) * (t * args.delta + (i - saved))).value;
                 else
                     stripe[j] = Word(args.src + offset_bytes(i)).value;
             }

@@ -2,8 +2,16 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
-layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
-    uint value;
+// The host supplies all lengths and offsets in units of one element.
+#ifdef QUAD
+#define Element uvec4
+#define ELEMENT_BYTES 16
+#else
+#define Element uint
+#define ELEMENT_BYTES 4
+#endif
+layout(buffer_reference, std430, buffer_reference_align = ELEMENT_BYTES) coherent buffer Word {
+    Element value;
 };
 layout(push_constant) uniform Chain {
     uint words;
@@ -18,15 +26,15 @@ layout(local_size_x = 128) in;
 void main() {
     for (uint64_t lane = gl_GlobalInvocationID.x; lane < args.words;
          lane += uint64_t(gl_NumWorkGroups.x) * 128ul) {
-        uint64_t offset = 4ul * lane;
+        uint64_t offset = uint64_t(ELEMENT_BYTES) * lane;
         uint64_t dst = args.address[0];
         uint64_t src = args.address[1];
-        uint first = Word(src + offset).value;
+        Element first = Word(src + offset).value;
         Word(dst + offset).value = first;
         for (uint i = 2u; i <= args.count; ++i) {
             dst = src;
             src = args.address[i];
-            uint next = src == args.address[0] ? first : Word(src + offset).value;
+            Element next = src == args.address[0] ? first : Word(src + offset).value;
             Word(dst + offset).value = next;
         }
     }

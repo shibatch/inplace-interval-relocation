@@ -12,7 +12,7 @@ SUITES = {'main': 'Main comparison', 'controls': 'Scratch and WA controls',
 CORE = ('auto', 'dag', 'full')
 REPRESENTATIVE = ('Equal swap', 'Fibonacci swap', 'Coprime rotation', 'Random 1024',
                   'Capture-254', 'Capture-261', 'Capture-109')
-PROFILE_ORDER = (*CORE, 'rotate', 'snapshot', 'reuse', 'waves', 'fixed', 'no-chain',
+PROFILE_ORDER = (*CORE, 'standard', 'rotate', 'snapshot', 'reuse', 'waves', 'fixed', 'no-chain',
                  'no-block', 'no-boundary', 'wave128', 'logical-limit')
 
 
@@ -59,7 +59,7 @@ def extents(row, name):
 def route(row):
     if row['status'] != 'ok':
         return '—'
-    return row['route']
+    return row['route'] + (' + Bands' if row.get('recorder') == 'bands' else '')
 
 
 def condition(row):
@@ -163,11 +163,314 @@ def upstream(path, main, devices):
                   'Traffic and command counts'), lines)
 
 
+def shared_results(folder):
+    rows = read_csv(folder / 'summary.csv')
+    caps = (512, 4096, 16384, 0)
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for row in rows:
+        key = row['device'], row['case']
+        profile = row['profile']
+        cap = int(row['grant_bytes'])
+        if row['status'] != 'ok' or row['warm_trials'] == '0':
+            continue
+        if profile == 'shared' and (row['scratch_writes'] != '0' or row['peak_scratch'] != '0'
+                                    or row['managed_bytes'] != row['moved_bytes']):
+            raise ValueError(f'Unexpected shared traffic for {key}')
+        groups.setdefault(key, {})[profile, cap] = row
+
+    blocks = []
+    for device in sorted({dev for dev, name in groups}):
+        summary, timings, traffic = [], [], []
+        for (dev, case), trials in groups.items():
+            if dev != device:
+                continue
+            baseline = trials.get(('dag', 4096))
+            shared = [trials.get(('shared', cap)) for cap in caps]
+            summary.append((case, *(metric(r, 'total') if r else '—' for r in shared),
+                            metric(baseline, 'total') if baseline else '—',
+                            baseline['total_wa'] if baseline else '—'))
+            for row in [*shared, baseline]:
+                if not row:
+                    continue
+                label = 'External' if row['profile'] == 'dag' else 'Shared'
+                grant = row['grant_bytes']
+                cap = integer(grant) if grant != '0' else 'Device'
+                timings.append((case, label, cap, row['warm_trials'],
+                                *(metric(row, part) for part in ('plan', 'schedule', 'record', 'gpu')),
+                                extents(row, 'gpu'), metric(row, 'total', 'first'),
+                                metric(row, 'total'), extents(row, 'total')))
+                # The shared shader strides over paths beyond the recorder's dispatch cap.
+                group_count = min(int(row['dag_workers']), 65535) if label == 'Shared' else 0
+                per_group = int(row['shared_bytes_per_group'])
+                traffic.append((case, label, cap, integer(per_group), integer(group_count) if group_count else '—',
+                                integer(group_count * per_group), *(integer(row[field]) for field in
+                                ('peak_scratch', 'managed_bytes',
+                                 'scratch_writes', 'dispatches')), row['total_wa']))
+        blocks.extend((f'### {names[device]}',
+                       table(('Layout', '512 B', '4 KiB', '16 KiB', 'Device limit',
+                              'External 4 KiB', 'External WA'), summary),
+                       details('Timing components and ranges (ms)',
+                               table(('Layout', 'DAG', 'Cap B', 'Repeats', 'Plan', 'Schedule',
+                                      'Record', 'GPU', 'GPU min–max', 'First total',
+                                      'Total', 'Total min–max'), timings)),
+                       details('Boundary storage and logical writes',
+                               table(('Layout', 'DAG', 'Cap B', 'Shared B/group', 'Shared groups',
+                                      'Sum B', 'Peak external B',
+                                      'Managed writes B', 'External writes B', 'Dispatches', 'WA'),
+                                     traffic))))
+    if (folder / 'errors.csv').exists():
+        errors = read_csv(folder / 'errors.csv')
+        blocks.append(table(('Device', 'Layout', 'Profile', 'Error'),
+                            ((names[r['device']], r['case'], r['profiles'], r['status'])
+                             for r in errors)))
+    return '\n\n'.join(blocks)
+
+
+def rtx_comparison(trials, devices):
+    cases = {}
+    routes = {}
+    traffic = {}
+    for row in trials:
+        if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full', 'copy'):
+            continue
+        if row['status'] != 'ok' or row['trial'] == '0':
+            continue
+        # Split each wall-clock sample before taking medians. GPU timestamps
+        # exclude queue submission and the host's wait for the fence.
+        plan = sum(float(row[field]) for field in ('plan_ms', 'schedule_ms', 'record_ms'))
+        execute = float(row['total_ms']) - plan
+        key = row['device'], row['case']
+        if row['profile'] == 'auto':
+            method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
+                row['route'], row['route'].capitalize())
+            routes[key] = method + (' + Bands' if row.get('recorder') == 'bands' else '')
+        if row['profile'] == 'copy':
+            traffic[key] = int(row['scratch_writes']), int(row['moved_bytes'])
+        profiles = cases.setdefault(key, {})
+        profiles.setdefault(row['profile'], []).append((plan, execute, row['gpu_ms']))
+
+    lines, copies = [], []
+    for key, profiles in sorted(cases.items()):
+        if len(profiles) != 3:
+            continue
+        times = []
+        for phase in (0, 1):
+            medians = [statistics.median(sample[phase] for sample in profiles[m])
+                       for m in ('auto', 'full')]
+            pair = [f'{value:,.3f}' for value in medians]
+            if phase == 1 and pair[0] != pair[1]:
+                faster = medians.index(min(medians))
+                pair[faster] = f'**{pair[faster]}**'
+            times.extend(pair)
+        copy = profiles['copy']
+        record = statistics.median(sample[0] for sample in copy)
+        execute = statistics.median(sample[1] for sample in copy)
+        gpu = [float(sample[2]) for sample in copy if sample[2]]
+        size, moved = traffic[key]
+        lines.append((key[1], routes[key], *times, f'{execute:,.3f}'))
+        copies.append((key[1], f'{size:,}', f'{moved:,}', f'{size + moved:,}',
+                       f'{record:.4f}', f'{execute:.3f}',
+                       f'{statistics.median(gpu):.3f}' if gpu else '—'))
+    if lines:
+        return (table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec', 'Full Exec',
+                       'Copy Exec'), lines),
+                table(('Layout', 'Copy bytes', 'Moved bytes', 'Full bytes', 'Copy Plan',
+                       'Copy Exec', 'Copy GPU'), copies))
+
+
+def hybrid_results(folder, extended=False):
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for row in read_csv(folder / 'summary.csv'):
+        key = row['device'], row['case']
+        groups.setdefault(key, {})[row['profile'], int(row['grant_bytes'])] = row
+    grants = (512, 4096) if extended else (32, 128, 512, 2048, 4096)
+    profiles = [('shared', 512)] + [('hybrid', cap) for cap in grants]
+    columns = ['Shared only', *(f'Hybrid {n} B' for n in grants)]
+    references = {}
+    main_summary = folder.parent / 'main' / 'summary.csv'
+    if extended and main_summary.is_file():
+        for row in read_csv(main_summary):
+            if row['profile'] in ('auto', 'dag') and row['status'] == 'ok':
+                references[row['device'], row['case'], row['profile']] = metric(row, 'total')
+        if references:
+            columns[:0] = ['Auto', 'Direct DAG']
+    if not extended:
+        profiles.insert(0, ('dag', 4096))
+        columns.insert(0, 'External 4 KiB')
+    failures = {}
+    if (folder / 'errors.csv').exists():
+        for error in read_csv(folder / 'errors.csv'):
+            mode, cap, _ = error['profiles'].split(':')
+            key = error['device'], error['case']
+            groups.setdefault(key, {})
+            failures[key, mode, int(cap)] = error['status']
+    blocks = []
+    for device in sorted({dev for dev, case in groups}):
+        summary, timings, traffic = [], [], []
+        for (dev, case), trials in groups.items():
+            if dev != device:
+                continue
+            totals = []
+            if references:
+                totals.extend(references.get((dev, case, mode), '—') for mode in ('auto', 'dag'))
+            for profile, grant in profiles:
+                if extended and case.startswith('Capture-') and (profile, grant) != ('hybrid', 512):
+                    totals.append('—')
+                    continue
+                failure = failures.get(((dev, case), profile, grant))
+                if failure:
+                    totals.append(failure)
+                    continue
+                if (profile, grant) not in trials:
+                    raise ValueError(f'Incomplete hybrid comparison for {dev} {case}')
+                row = trials[profile, grant]
+                if row['status'] != 'ok' or not row['gpu_ms_median']:
+                    raise ValueError(f'Missing GPU timing for {dev} {case} {profile} {grant}')
+                totals.append(metric(row, 'total'))
+                label = profile if profile != 'hybrid' else f'hybrid {grant} B'
+                workers = int(row['dag_workers'])
+                lanes = 128 if profile == 'dag' else 1
+                count = min(65535, (workers + lanes - 1) // lanes)
+                save_groups = min(65535, (workers + 127) // 128) if int(row['scratch_writes']) else 0
+                rate = int(row['moved_bytes']) / float(row['gpu_ms_median']) / 1e6
+                timings.append((case, label, row['warm_trials'], metric(row, 'total', 'first'),
+                                metric(row, 'total'), extents(row, 'total'), metric(row, 'gpu'),
+                                extents(row, 'gpu'), f'{rate:.2f}'))
+                wa = 1 + int(row['scratch_writes']) / int(row['moved_bytes'])
+                traffic.append((case, label, row['route'], save_groups, count,
+                                integer(row['shared_bytes_per_group']), integer(row['peak_scratch']),
+                                integer(row['scratch_writes']), f'{wa:.9f}'))
+            summary.append((case, *totals))
+        title = 'additional layouts' if extended else 'hybrid comparison'
+        blocks.extend((f'### {names[device]} — {title}',
+                       table(('Layout', *columns), summary),
+                       details('Timings (ms) and effective payload rate',
+                               table(('Layout', 'Profile', 'Repeats', 'First total', 'Total',
+                                      'Total min–max', 'GPU', 'GPU min–max', 'GB/s'), timings)),
+                       details('Workgroups and writes',
+                               table(('Layout', 'Profile', 'Route', 'Save WGs', 'Move WGs',
+                                      'Shared B/WG', 'External peak B', 'External writes B', 'WA'),
+                                     traffic))))
+    return '\n\n'.join(blocks)
+
+
+def selection_results(folder):
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for row in read_csv(folder / 'summary.csv'):
+        if row['status'] != 'ok' or not row['total_ms_median']:
+            raise ValueError(f"Incomplete recorder comparison for {row['case']}")
+        groups.setdefault(row['device'], {}).setdefault(row['case'], {})[row['profile']] = row
+
+    blocks = []
+    for device, cases in groups.items():
+        lines = []
+        for name, profiles in cases.items():
+            standard, auto = profiles['standard'], profiles['auto']
+            lines.append((name, route(auto), metric(standard, 'total'), metric(auto, 'total'),
+                          metric(auto, 'schedule'), integer(standard['movement_commands']),
+                          integer(auto['movement_commands'])))
+        blocks.append(details(names[device] + ' — recorder selection',
+                              table(('Layout', 'Auto route', 'Standard ms', 'Auto ms',
+                                     'Auto schedule ms', 'Standard commands', 'Auto commands'), lines)))
+    return '\n\n'.join(blocks)
+
+
+def cooperative_results(folder):
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for r in read_csv(folder / 'summary.csv'):
+        if r['status'] != 'ok' or not r['total_ms_median']:
+            raise ValueError(f"Incomplete cooperative measurement for {r['case']}")
+        groups.setdefault(r['device'], {}).setdefault(r['case'], {})[r['profile']] = r
+
+    def wa(row):
+        return f"{(int(row['managed_bytes']) + int(row['scratch_writes'])) / int(row['moved_bytes']):.9f}"
+
+    blocks = []
+    for device, cases in groups.items():
+        totals, timings, traffic_rows, parallel = [], [], [], []
+        for case, profiles in cases.items():
+            baseline = 'standard' if 'standard' in profiles else 'auto'
+            base, bands = profiles[baseline], profiles['coop-bands']
+            uniform = profiles.get('coop')
+            totals.append((case, base['route'], metric(base, 'total'), metric(bands, 'total'),
+                           metric(uniform, 'total') if uniform else '—', metric(base, 'gpu'),
+                           metric(bands, 'gpu'), metric(uniform, 'gpu') if uniform else '—'))
+            for label in sorted(profiles):
+                r = profiles[label]
+                timings.append((case, label, *(metric(r, x) for x in ('plan', 'schedule', 'record', 'gpu')),
+                                extents(r, 'gpu'), metric(r, 'total', 'first'), metric(r, 'total'),
+                                extents(r, 'total')))
+                traffic_rows.append((case, label, *(integer(r[k]) for k in (
+                    'managed_bytes', 'scratch_writes', 'peak_scratch', 'metadata_bytes')), wa(r),
+                    integer(r['movement_commands']), integer(r['barriers'])))
+                if not int(r['lane_slots']):
+                    continue
+                fill = int(r['active_lanes']) / int(r['lane_slots'])
+                parallel.append((case, label, *(integer(r[k]) for k in (
+                    'rotations', 'rotation_batches', 'cycle_groups', 'cooperative_groups', 'active_lanes')),
+                    f'{100*fill:.2f}%'))
+        title = 'zero-grant shifts' if folder.name == 'cooperative-shifts' else 'cooperative execution'
+        headers = ('Layout', 'Route', baseline.title(), 'Bands', 'Uniform', 'GPU ' + baseline, 'GPU bands', 'GPU uniform')
+        if folder.name == 'cooperative-shifts':
+            headers = ('Layout', 'Route', baseline.title(), 'Bands', 'GPU ' + baseline, 'GPU bands')
+            totals = [r[:4] + r[5:7] for r in totals]
+        blocks.extend((f'### {names[device]} — {title}', table(headers, totals),
+                       details('All profiles and timings (ms)',
+                               table(('Layout', 'Profile', 'Plan', 'Schedule', 'Record', 'GPU',
+                                      'GPU min–max', 'First total', 'Total', 'Total min–max'), timings)),
+                       details('Writes, scratch and command counts',
+                               table(('Layout', 'Profile', 'Managed B', 'Scratch writes B', 'Peak B',
+                                      'Metadata B', 'WA', 'Commands', 'Barriers'), traffic_rows))))
+        if parallel:
+            blocks.append(details('Cooperative shader work assignment',
+                                  table(('Layout', 'Profile', 'Rotations', 'Batches', 'Tail WGs',
+                                         'Logical WGs', 'Active lanes', 'Fill'), parallel)))
+    return '\n\n'.join(blocks)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results', type=Path)
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
+    selection = args.results / 'selection'
+    if (selection / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'selection', selection_results(selection))
+    shifts = args.results / 'cooperative-shifts'
+    if (shifts / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'cooperative-shifts', cooperative_results(shifts))
+    cooperative = args.results / 'cooperative'
+    if (cooperative / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'cooperative', cooperative_results(cooperative))
+    extended = args.results / 'extended'
+    if (extended / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'extended', hybrid_results(extended, extended=True))
+    hybrid = args.results / 'hybrid'
+    if (hybrid / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'hybrid', hybrid_results(hybrid))
+    shared = args.results / 'shared'
+    if (shared / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'shared', shared_results(shared))
+    paired = args.results / 'auto-full'
+    if (paired / 'trials.csv').is_file():
+        names = dict(line.split('\t', 1) for line in
+                     json.loads((paired / 'environment.json').read_text())['devices'])
+        devices = {dev: ('RTX 5060 Ti' if 'RTX 5060 Ti' in name else name, name)
+                   for dev, name in names.items()}
+        comparison = rtx_comparison(read_csv(paired / 'trials.csv'), devices)
+        if comparison:
+            update(ROOT / 'README.md', 'vulkan', comparison[0])
+            update(ROOT / 'VULKAN_BENCHMARKS.md', 'copy', comparison[1])
+    if not (args.results / 'main' / 'summary.csv').is_file():
+        return
     env = json.loads((args.results / 'main' / 'environment.json').read_text())
     datasets = {suite: read_csv(args.results / suite / 'summary.csv') for suite in SUITES}
     names = dict(line.split('\t', 1) for line in env['devices'])
@@ -177,7 +480,6 @@ def main():
                for dev in sorted(tested, key=int)}
 
     short = compact(datasets['main'], devices)
-    update(ROOT / 'README.md', 'vulkan', short)
     blocks = [short, '### Recorded toolchain',
               table(('Field', 'Value'), (('System', env['platform']), ('C++', env['compiler']),
                                           ('Shader compiler', env['shader_compiler']),

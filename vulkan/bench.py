@@ -84,7 +84,13 @@ def profile(mode, scratch=MIB, wa=2000):
 def experiment(cases, suite):
     swaps = ('Equal swap', 'Skew swap', 'Near-equal swap', 'Fibonacci swap',
              'Coprime rotation', 'Single cycle')
-    if suite == 'main':
+    if suite == 'selection':
+        for name, moves in cases.items():
+            yield name, moves, [profile('auto'), profile('standard')]
+    elif suite == 'auto-full':
+        for name, moves in cases.items():
+            yield name, moves, [profile('auto'), profile('full'), profile('copy')]
+    elif suite == 'main':
         for name, moves in cases.items():
             profiles = [profile(mode) for mode in ('auto', 'dag', 'full')]
             if name in swaps:
@@ -94,12 +100,46 @@ def experiment(cases, suite):
             if name in ('Gaps 64', 'Disjoint copy', 'Right shift 4096 B'):
                 profiles.append(profile('waves'))
             yield name, moves, profiles
-    elif suite == 'controls':
+    elif suite == 'cooperative-shifts':
+        for name in ('Right shift 256 B', 'Left shift 256 B'):
+            yield name, cases[name], [profile(mode, 0, 1000) for mode in ('standard', 'coop-bands')]
+    elif suite == 'cooperative':
+        for name, moves in cases.items():
+            modes = ['standard', 'coop-bands']
+            if not name.startswith(('Capture-', 'Left shift', 'Right shift', 'Disjoint copy', 'Equal swap')):
+                modes.append('coop')
+            if name in ('Random 1024', 'Fibonacci swap', 'Random 16', 'Aligned 1024'):
+                modes.extend(('coop32x0', 'coop64x0', 'coop64x1', 'coop128x1'))
+            if name in ('Near-equal swap', 'Coprime rotation'):
+                modes.extend(('dag', 'coop-dag'))
+            yield name, moves, [profile(mode) for mode in modes]
+    elif suite == 'extended':
+        covered = {name for name, _, _ in experiment(cases, 'hybrid')}
+        for name, moves in cases.items():
+            if name in covered:
+                continue
+            # All three capture grants yield identical, unsplit workgroup paths.
+            if name.startswith('Capture-'):
+                yield name, moves, [profile('hybrid', 512)]
+            else:
+                yield name, moves, [profile('hybrid', 4096), profile('hybrid', 512),
+                                    profile('shared', 512, 1000)]
+    elif suite in ('controls', 'shared', 'hybrid'):
         words = 2**15
         cases = {**cases, 'Near-equal swap, small':
                  convert([(0, words + 1, words), (words, 0, words + 1)], 4)}
         for name in ('Equal swap', 'Near-equal swap', 'Near-equal swap, small',
                      'Coprime rotation', 'Three blocks', 'Gaps 64', 'Right shift 4096 B', 'Left shift 4096 B', 'Aligned 256 seed 512'):
+            if suite in ('shared', 'hybrid'):
+                if name in ('Near-equal swap', 'Near-equal swap, small', 'Coprime rotation',
+                            'Three blocks', 'Right shift 4096 B', 'Left shift 4096 B'):
+                    profiles = [profile('dag', 4096), profile('shared', 512, 1000)]
+                    if suite == 'hybrid':
+                        profiles.extend(profile('hybrid', grant) for grant in (32, 128, 512, 2048, 4096))
+                    else:
+                        profiles.extend(profile('shared', cap, 1000) for cap in (4096, 16384, 0))
+                    yield name, cases[name], profiles
+                continue
             profiles = [profile('auto', cap, wa) for cap, wa in
                         ((0, 1000), (4096, 1000), (4096, 2000), (65536, 1250), (MIB, 2000))]
             yield name, cases[name], profiles
@@ -107,23 +147,22 @@ def experiment(cases, suite):
         layout_controls = {
             'Coprime rotation': ('no-block', 'no-boundary'),
             'Three blocks': ('no-block', 'no-chain', 'no-boundary', 'logical-limit', 'fixed'),
-            'Gaps 64': ('no-chain', 'no-boundary', 'logical-limit', 'wave128'),
+            'Gaps 64': ('no-chain', 'no-boundary', 'logical-limit'),
             'Right shift 4096 B': ('no-boundary',),
             'Left shift 4096 B': ('no-boundary',),
             'Aligned 256 seed 20261226': ('fixed', 'no-chain', 'no-block'),
             'Random 1024': ('fixed', 'no-chain', 'logical-limit'),
-            'Capture-109': ('wave128',),
         }
         for name, variants in layout_controls.items():
             if name in cases:
-                yield name, cases[name], [profile(mode) for mode in ('auto', *variants)]
+                yield name, cases[name], [profile(mode) for mode in ('standard', *variants)]
 
 
 def verify_trials(rows, profiles, rounds):
     expected = {tuple(p.split(':')) for p in profiles}
 
     def condition(profile, grant, wa):
-        return ('full',) if profile == 'full' else (profile, grant, wa)
+        return (profile,) if profile in ('full', 'copy') else (profile, grant, wa)
 
     grouped = {condition(*p): [] for p in expected}
     for row in rows:
@@ -198,7 +237,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'controls', 'ablation'), default='main')
+    p.add_argument('--suite', choices=('main', 'selection', 'auto-full', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')
@@ -245,16 +284,22 @@ def main():
                 if code:
                     if code == 124:
                         status = 'timeout'
+                    elif 'Vulkan timestamp query failed' in stderr:
+                        status = 'timestamp failed'
                     elif 'ErrorDeviceLost' in stderr:
                         status = 'device lost'
                     else:
                         status = 'failed'
                     errors.append(dict(device=device, case=name, profiles=', '.join(batch),
                                        status=status, detail=stderr.strip()))
+                if errors:
                     save(args.output / 'errors.csv', errors)
+                else:
+                    (args.output / 'errors.csv').unlink(missing_ok=True)
                 save(args.output / 'trials.csv', rows)
                 save(args.output / 'summary.csv', summarize(rows))
-                if code and not (code == 124 or (args.isolate_profiles and status == 'device lost')):
+                if code and not (code == 124 or (args.isolate_profiles and
+                                                status in ('device lost', 'timestamp failed'))):
                     raise SystemExit(f'{name} failed on device {device}: {stderr}')
 
 

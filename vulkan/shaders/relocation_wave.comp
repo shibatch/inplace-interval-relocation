@@ -1,0 +1,57 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x_id = 2) in;
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
+    uint64_t data[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
+    uint value;
+};
+layout(push_constant) uniform Arguments {
+    Table table;
+    uint64_t scratch;
+    uint base, records, groups, mode, depth;
+} args;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) coherent buffer Quad {
+    uvec4 value;
+};
+
+// Independent, non-overlapping copies need no shared storage or WG barrier.
+void copy_tile(uint group) {
+    uint low = 0, high = args.records;
+    while (low + 1u < high) {
+        uint mid = (low + high) / 2u;
+        if (args.table.data[args.base + 4u * mid] <= group)
+            low = mid;
+        else
+            high = mid;
+    }
+    uint p = args.base + 4u * low;
+    uint start = uint(args.table.data[p]);
+    uint words = uint(args.table.data[p+1u]);
+    uint list = uint(args.table.data[p+2u]);
+    uint64_t dst = args.table.data[list], src = args.table.data[list + 1u];
+    uint lane = (group - start) * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
+    if (((src | dst) & 15ul) != 0ul) {
+        if (lane < words)
+            Word(dst + 4ul * lane).value = Word(src + 4ul * lane).value;
+        return;
+    }
+
+    uint j = 4u * lane;
+    if (j >= words)
+        return;
+    if (words - j >= 4u)
+        Quad(dst + 4ul * j).value = Quad(src + 4ul * j).value;
+    else
+        for (; j < words; ++j)
+            Word(dst + 4ul * j).value = Word(src + 4ul * j).value;
+}
+
+void main() {
+    for (uint64_t group = gl_WorkGroupID.x; group < args.groups; group += gl_NumWorkGroups.x)
+        copy_tile(uint(group));
+}

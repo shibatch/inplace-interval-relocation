@@ -216,31 +216,61 @@ Peak is the largest amount of live heap storage requested during construction. R
 
 </details>
 
+[Detailed results](BENCHMARKS.md) cover the paper’s schedules, write counts and scratch requirements. The [benchmark guide](bench/README.md) explains how to reproduce the measurements.
+
 ## Vulkan
 
-The optional [Vulkan sample](vulkan/README.md) implements GPU relocation with a reusable planner and an explicit scratch grant. Build it separately with CMake, Vulkan 1.2, and a C++20 compiler.
+The [C++20 Vulkan sample](vulkan/README.md) builds a reusable relocation plan on the CPU and executes it on GPU buffers. The automatic scheduler selects an execution method for the layout and scratch budget.
 
-These totals are medians from planning through fence completion. Auto and DAG have up to 1 MiB of scratch and a total write-amplification limit of 2. Full takes a separate snapshot of the entire managed layout. See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for all layouts, timings, and write counts.
+### Auto vs. Full on the RTX 5060 Ti
+
+**Auto** can use up to 1 MiB of external scratch. **+ Bands** marks cases where Auto groups independent transfers into compute dispatches or streams a short-displacement shift through shared memory. For tiled moves between overlapping ranges, each workgroup also uses 8 KiB of **shared memory** to read a block before overwriting its source. This local storage is separate from the external scratch budget.
+
+**Full** copies every backing buffer into external scratch, then reads the requested intervals from that snapshot. **Copy** measures just the first step, copying each entire backing buffer once to a separate device buffer, including gaps. It leaves the original layout unchanged. All three measurements exclude allocation.
+
+**Write amplification (WA)** is the total bytes written to backing buffers and external scratch divided by the bytes to move. It counts repeated writes to the same location and **excludes writes to shared memory**. Auto limits WA to 2.
+
+Times are in milliseconds, reported as the median of three repeats for each phase.
+
+- **Plan** includes building the relocation plan, choosing a schedule and recording commands. Full and Copy only record commands.
+- **Exec** runs from queue submission through fence completion. For Full this includes both the snapshot and the copy to the destinations. **Bold** marks the faster relocation (Auto or Full). Copy is a bandwidth reference.
+
+**Why can Auto finish before Copy?** Copy transfers the entire buffer, including gaps and bytes outside the source intervals. For example, Capture-254 moves only 85.6% of the buffer. Even when every byte moves, the transfer pattern matters. Skew swap has no gaps, but copying 64 MiB + 4 B in one region took almost three times as long as copying 64 MiB on this RTX. Auto uses smaller transfers and compute shaders. Copy measures one way to transfer the data, so its time is not a lower bound.
+
+See [copy sizes and timings](VULKAN_BENCHMARKS.md#single-copy-baseline-on-the-rtx-5060-ti) and the [breakdown of faster Auto runs](VULKAN_BENCHMARKS.md#when-auto-finishes-before-copy).
 
 <!-- vulkan:start -->
 
-| GPU | Layout | Auto route | Auto (ms) | DAG (ms) | Full (ms) | Auto WA |
+| Layout | Auto route | Auto Plan | Full Plan | Auto Exec | Full Exec | Copy Exec |
 | --- | --- | --- | --- | --- | --- | --- |
-| RTX 5060 Ti | Equal swap | dag | 1.362 | 1.346 | 1.626 | 1.000000 |
-| RTX 5060 Ti | Fibonacci swap | reuse | 1.111 | 49.007 | 3.355 | 1.634295 |
-| RTX 5060 Ti | Coprime rotation | snapshot | 0.376 | 2.037 | 0.744 | 1.500000 |
-| RTX 5060 Ti | Random 1024 | reuse | 53.879 | 6,077.818 | 50.612 | 1.461504 |
-| RTX 5060 Ti | Capture-254 | waves | 33.396 | 7,302.630 | 46.014 | 1.000000 |
-| RTX 5060 Ti | Capture-261 | waves | 24.122 | 4,502.614 | 45.197 | 1.000000 |
-| RTX 5060 Ti | Capture-109 | waves | 22.291 | 2,559.272 | 45.081 | 1.000000 |
-| Arc A770 | Equal swap | dag | 4.094 | 4.087 | 3.868 | 1.000000 |
-| Arc A770 | Fibonacci swap | reuse | 1.744 | 54.447 | 2.096 | 1.634295 |
-| Arc A770 | Coprime rotation | snapshot | 0.872 | 5.056 | 1.174 | 1.500000 |
-| Arc A770 | Random 1024 | reuse | 98.318 | 1,192.576 | 77.597 | 1.461504 |
-| Arc A770 | Capture-254 | waves | 77.620 | 7,819.839 | 56.339 | 1.000000 |
-| Arc A770 | Capture-261 | waves | 59.739 | 5,325.601 | 55.455 | 1.000000 |
-| Arc A770 | Capture-109 | waves | 43.716 | 2,936.522 | 57.738 | 1.000000 |
+| Aligned 1024 | Reuse + Bands | 5.409 | 0.465 | **0.747** | 2.314 | 0.525 |
+| Aligned 256 seed 20261226 | Reuse + Bands | 1.609 | 0.283 | **0.145** | 0.530 | 0.139 |
+| Aligned 256 seed 20261227 | Reuse + Bands | 1.531 | 0.285 | **0.138** | 0.522 | 0.131 |
+| Aligned 256 seed 512 | Reuse + Bands | 1.625 | 0.300 | **0.148** | 0.525 | 0.135 |
+| Capture-109 | Reverse waves + Bands | 1.416 | 0.320 | **20.895** | 44.757 | 23.924 |
+| Capture-254 | Reverse waves + Bands | 2.143 | 0.370 | **20.892** | 46.040 | 23.905 |
+| Capture-261 | Reverse waves + Bands | 1.836 | 0.378 | **20.815** | 44.657 | 24.087 |
+| Coprime rotation | Snapshot | 0.265 | 0.223 | **0.125** | 0.527 | 0.282 |
+| Disjoint copy | Reverse waves | 0.227 | 0.227 | **0.100** | 0.280 | 0.193 |
+| Equal swap | DAG | 0.406 | 0.228 | **0.737** | 1.390 | 0.708 |
+| Fibonacci swap | Reuse | 0.362 | 0.296 | **0.743** | 3.057 | 1.557 |
+| Gaps 64 | Reverse waves + Bands | 7.058 | 0.318 | **3.092** | 4.455 | 2.365 |
+| Left shift 1048576 B | Reverse waves | 0.274 | 0.274 | **0.370** | 0.714 | 0.380 |
+| Left shift 256 B | Reverse waves | 0.242 | 0.232 | **0.372** | 0.708 | 0.371 |
+| Left shift 4096 B | Reverse waves | 0.240 | 0.233 | **0.363** | 0.703 | 0.373 |
+| Near-equal swap | Snapshot | 0.340 | 0.232 | **0.761** | 4.228 | 2.137 |
+| Random 1024 | Reuse + Bands | 24.676 | 0.562 | **16.912** | 50.318 | 18.158 |
+| Random 16 | Reuse | 0.435 | 0.288 | **0.280** | 0.896 | 0.348 |
+| Random 256 | Reuse + Bands | 4.313 | 0.371 | **4.216** | 16.558 | 8.560 |
+| Random 64 | Reuse + Bands | 1.109 | 0.311 | **0.964** | 2.867 | 1.074 |
+| Random 64 seed 20261226 | Reuse + Bands | 0.583 | 0.235 | **0.115** | 0.234 | 0.133 |
+| Random 64 seed 20261227 | Snapshot | 0.453 | 0.237 | 0.220 | **0.161** | 0.070 |
+| Random 64 seed 512 | Reuse + Bands | 0.589 | 0.237 | **0.113** | 0.227 | 0.128 |
+| Right shift 1048576 B | Reverse waves | 0.281 | 0.268 | **0.352** | 0.716 | 0.386 |
+| Right shift 256 B | Reverse waves | 0.239 | 0.229 | **0.274** | 0.705 | 0.375 |
+| Right shift 4096 B | Reverse waves | 0.237 | 0.236 | **0.362** | 0.702 | 0.376 |
+| Single cycle | Snapshot | 0.244 | 0.224 | **0.090** | 0.335 | 0.105 |
+| Skew swap | Snapshot | 0.260 | 0.235 | **0.303** | 2.178 | 1.092 |
+| Three blocks | Snapshot | 0.324 | 0.294 | **0.793** | 2.052 | 1.041 |
 
 <!-- vulkan:end -->
-
-[Detailed results](BENCHMARKS.md) cover the paper’s schedules, write counts and scratch requirements. The [benchmark guide](bench/README.md) explains how to reproduce the measurements.

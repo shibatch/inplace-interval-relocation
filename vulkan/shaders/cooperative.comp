@@ -1,0 +1,116 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x_id = 2) in;
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
+    uint64_t data[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
+    uint value;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) coherent buffer Quad { uvec4 value; };
+layout(push_constant) uniform Arguments {
+    Table table;
+    uint64_t scratch;
+    uint base, records, groups, mode, depth;
+} args;
+
+shared uint64_t bands[129];
+shared uint heads[128];
+
+// One descriptor per equal-width chain. A contiguous range of workgroups
+// covers the word offsets of that chain. The last band can close a cycle.
+void chains(uint group, uint lane) {
+    uint low = 0, high = args.records;
+    while (low + 1u < high) {
+        uint mid = (low + high) / 2u;
+        if (args.table.data[args.base + 4u * mid] <= group)
+            low = mid;
+        else
+            high = mid;
+    }
+    uint p = args.base + 4u * low;
+    uint start = uint(args.table.data[p]);
+    uint words = uint(args.table.data[p+1u]);
+    uint list = uint(args.table.data[p+2u]);
+    uint flags = uint(args.table.data[p+3u]);
+    uint count = flags & 255u;
+    bool rotation = (flags & 256u) != 0u;
+    for (uint i = lane; i <= count; i += gl_WorkGroupSize.x)
+        bands[i] = args.table.data[list+i];
+    barrier();
+    uint offset = (group - start) * gl_WorkGroupSize.x + lane;
+    // The host proves disjoint bands except for exact closure. Rotations
+    // need the old destination. Ordered chains read the first stored value.
+    bool vectorized = (flags & 512u) != 0u;
+    if (vectorized && offset < words / 4u) {
+        uint64_t delta = 16ul * offset;
+        uvec4 first = Quad(bands[rotation ? 0u : 1u] + delta).value;
+        for (uint i = 0u; i < count; ++i) {
+            uint64_t src = bands[i+1u];
+            uvec4 value = src == bands[0] || (!rotation && i == 0u)
+                ? first : Quad(src + delta).value;
+            Quad(bands[i] + delta).value = value;
+        }
+    } else if (!vectorized && offset < words) {
+        uint64_t delta = 4ul * offset;
+        uint first = Word(bands[rotation ? 0u : 1u] + delta).value;
+        for (uint i = 0u; i < count; ++i) {
+            uint64_t src = bands[i+1u];
+            uint value = src == bands[0] || (!rotation && i == 0u)
+                ? first : Word(src + delta).value;
+            Word(bands[i] + delta).value = value;
+        }
+    }
+    barrier();
+}
+
+// A cycle is listed in forward order. Only a group's first source can be
+// overwritten by another group. Other heads are protected by a WG barrier.
+void cycle(uint group, uint lane) {
+    uint p = args.base + group * 4u;
+    uint list = uint(args.table.data[p]);
+    uint words = uint(args.table.data[p+1u]);
+    uint64_t src = args.table.data[p+2u];
+    uint64_t slot = args.table.data[p+3u];
+    uint begin = lane * args.depth;
+    uint end = min(begin + args.depth, words);
+    if (begin < words) {
+        uint64_t head = begin != 0u ? args.table.data[list+begin-1u] :
+            (slot != 0ul ? args.scratch + 4ul * (slot-1ul) : src);
+        heads[lane] = Word(head).value;
+    }
+    groupMemoryBarrier();
+    barrier();
+    if (begin < words) {
+        uint value = heads[lane];
+        for (uint i = begin; i < end; ++i) {
+            uint64_t dst = args.table.data[list+i];
+            uint next = i+1u < end ? Word(dst).value : 0u;
+            Word(dst).value = value;
+            value = next;
+        }
+    }
+    barrier();
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (args.mode == 1u) {
+        for (uint i = gl_GlobalInvocationID.x; i < args.records;
+             i += gl_NumWorkGroups.x * gl_WorkGroupSize.x) {
+            uint p = args.base + 4u * i;
+            uint64_t slot = args.table.data[p+3u];
+            if (slot != 0ul)
+                Word(args.scratch + 4ul * (slot-1ul)).value = Word(args.table.data[p+2u]).value;
+        }
+        return;
+    }
+    for (uint group = gl_WorkGroupID.x; group < args.groups; group += gl_NumWorkGroups.x) {
+        if (args.mode == 0u)
+            chains(group, lane);
+        else
+            cycle(group, lane);
+    }
+}

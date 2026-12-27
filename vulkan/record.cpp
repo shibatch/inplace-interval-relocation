@@ -1,9 +1,12 @@
 // Vulkan lowering adapted from Vulformer PR #512 (Boost Software License 1.0).
 #include "device.hpp"
+#include "cooperative.hpp"
+#include <cstring>
 #include "checked.hpp"
 #include "compressed_relocation_program.hpp"
 #include "rotation.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <map>
 #include <stdexcept>
@@ -20,6 +23,11 @@ constexpr auto all_stages = compute | transfer;
 constexpr auto shader_access = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
 constexpr auto transfer_access = vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
 constexpr auto all_access = shader_access | transfer_access;
+
+// Keep enough independent offsets for untiled chains after reducing the
+// lane count fourfold. Narrower chains can lose more parallelism than they gain.
+constexpr Index min_vector_words = 65536;
+bool aligned16(Index address) { return address % 16 == 0; }
 
 struct MoveArguments {
   Index source, destination, scratch, words, delta, tile;
@@ -144,6 +152,21 @@ class Encoder {
   Batch &batch_;
   vk::CommandBuffer cmd_;
   const Device::Pipeline *bound_ = nullptr;
+  std::size_t movements_ = 0;
+
+  // Split only when the next movement is known, never after an exact
+  // multiple at the end. A command buffer starts with no bound pipeline.
+  void begin_movement() {
+    if (movements_ == max_movements_per_submit) {
+      owner_.end_submission(batch_);
+      cmd_ = owner_.begin_submission(batch_);
+      bound_ = nullptr;
+      dependency(); // Make earlier writes visible to the new submission.
+      movements_ = 0;
+    }
+    ++movements_;
+  }
+
   Stages stages_;
   Access access_;
   static constexpr auto dependencies =
@@ -156,7 +179,7 @@ class Encoder {
 
 public:
   Encoder(Device &owner, Batch &batch, bool has_compute)
-      : owner_(owner), batch_(batch), cmd_(*batch.command_),
+      : owner_(owner), batch_(batch), cmd_(*batch.submissions_.back().command),
         stages_(has_compute ? all_stages : Stages(transfer)),
         access_(has_compute ? all_access : transfer_access) {
     barrier(dependencies, stages_, all_access | vk::AccessFlagBits::eHostWrite, access_);
@@ -166,8 +189,10 @@ public:
   void finish() { barrier(stages_, all_stages, access_, all_access); }
 
   template <class Args>
-  void dispatch(Device::Shader shader, const Args &args, Index x, std::uint32_t y = 1) {
-    const auto &pipeline = owner_.pipeline(shader);
+  void dispatch(Device::Shader shader, const Args &args, Index x, std::uint32_t y = 1,
+                std::uint32_t shared_words = 0) {
+    begin_movement();
+    const auto &pipeline = owner_.pipeline(shader, shared_words, x);
     if (&pipeline != bound_) {
       cmd_.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline.program);
       bound_ = &pipeline;
@@ -177,6 +202,23 @@ public:
     ++batch_.counts_.dispatches;
   }
 
+  Device::Shader move_shader(MoveArguments &args) const {
+    // Tiled moves retain their movement WG count. Untiled residue chains
+    // lost throughput on RTX, but wide shifts benefited on Intel Mesa.
+    if (!args.tile && (!owner_.split_driver_ || args.delta < min_vector_words))
+      return Device::Shader::move;
+    const bool saves = args.tile && args.tile < args.words;
+    if (!aligned16(args.source | args.destination | (saves ? args.scratch : 0)) ||
+        (args.words | args.delta | args.tile) % 4 != 0)
+      return Device::Shader::move;
+    // Scale all indices together to preserve the tile count, order and
+    // scratch extent. A single streaming tile has no external boundaries.
+    args.words /= 4;
+    args.delta /= 4;
+    args.tile /= 4;
+    return Device::Shader::move4;
+  }
+
   void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {}) {
     std::vector<vk::BufferCopy> regions;
     for (std::size_t i = 0; i < ops.size();) {
@@ -184,20 +226,26 @@ public:
       if (op.barrier)
         dependency();
       if (op.chain) {
-        const auto &args = chains[op.chain - 1];
-        dispatch(Device::Shader::chain, args, 1 + (args.words - 1) / 128);
+        auto args = chains[op.chain - 1];
+        const bool vectorized = args.words >= min_vector_words && args.words % 4 == 0 &&
+            std::all_of(args.address.begin(), args.address.begin() + args.count + 1, aligned16);
+        if (vectorized)
+          args.words /= 4;
+        dispatch(vectorized ? Device::Shader::chain4 : Device::Shader::chain,
+                 args, 1 + (args.words - 1) / 128);
         ++batch_.counts_.chain_dispatches;
       } else if (op.move) {
         auto args = *op.move;
+        const auto shader = move_shader(args);
         if (args.tile) {
           const auto boundaries = (args.words - 1) / args.tile;
-          dispatch(Device::Shader::move, args, 1 + (boundaries * args.delta - 1) / 128);
+          dispatch(shader, args, 1 + (boundaries * args.delta - 1) / 128);
           dependency();
           args.phase = 1;
-          dispatch(Device::Shader::move, args, boundaries + 1);
+          dispatch(shader, args, boundaries + 1);
           dependency(); // Another Move can reuse the same scratch prefix.
         } else {
-          dispatch(Device::Shader::move, args, 1 + (args.delta - 1) / 128);
+          dispatch(shader, args, 1 + (args.delta - 1) / 128);
         }
       } else {
         regions.clear();
@@ -205,6 +253,7 @@ public:
         while (!owner_.split_driver_ && i < ops.size() && !ops[i].barrier && !ops[i].move &&
                !ops[i].chain && ops[i].source == op.source && ops[i].destination == op.destination)
           regions.push_back(ops[i++].region);
+        begin_movement();
         cmd_.copyBuffer(op.source, op.destination, regions);
         ++batch_.counts_.copy_commands;
         batch_.counts_.copy_regions += regions.size();
@@ -240,7 +289,7 @@ public:
           node.virtuals, run.prefix, run.suffix, run.cuts});
     }
     const auto groups_offset = metadata.size() * sizeof(Index);
-    Index workers = 0, scratch_used = 0;
+    Index workers = 0, scratch_used = 0, logical_workers = 0;
     std::vector<Index> direct_addresses;
     direct_only = true;
     std::uint32_t groups = 0;
@@ -250,10 +299,10 @@ public:
         continue;
       if (plan.nodes.at(group.root).edges > UINT32_MAX)
         throw std::length_error("compressed relocation exceeds Vulkan chain extent");
-      workers += count;
+      logical_workers += count;
       const auto offset = direct_addresses.size();
       Index direct_count = 0;
-      if (plan.uses_direct_cycle(group, p)) {
+      if (!p.shared_words && plan.uses_direct_cycle(group, p)) {
         direct_count = plan.nodes[group.root].edges;
         for (Index rank = 0; rank < direct_count; ++rank) {
           const auto edge = plan.edge_at(group.root, 0, rank);
@@ -262,11 +311,18 @@ public:
       } else {
         direct_only = false;
       }
-      metadata.insert(metadata.end(), {workers, scratch_used, group.width, group.root, offset, direct_count});
+      // Direct cycles have one worker per offset and no saved boundaries.
+      // The low 32 bits index direct_addresses. Bit 32 selects uvec4 loads.
+      const bool vectorized = direct_count && group.width >= min_vector_words && group.width % 4 == 0 &&
+          std::all_of(direct_addresses.begin() + offset, direct_addresses.end(), aligned16);
+      const Index stride = vectorized ? 4 : 1;
+      workers += count / stride;
+      metadata.insert(metadata.end(), {workers, scratch_used, group.width / stride, group.root,
+                                       offset | (Index(vectorized) << 32), direct_count});
       scratch_used += plan.group_scratch(group, p);
       ++groups;
     }
-    if (workers != p.segments || scratch_used != p.scratch)
+    if (logical_workers != p.segments || scratch_used != p.scratch)
       throw std::logic_error("compressed relocation metadata differs from partition");
     if (direct_addresses.size() > UINT32_MAX)
       throw std::length_error("compressed relocation exceeds direct address index range");
@@ -283,7 +339,7 @@ public:
             scratch, workers, p.limit, groups, static_cast<std::uint32_t>(p.scratch != 0)};
   }
 
-  void dag(DagArguments args, bool direct, bool after_copies) {
+  void dag(DagArguments args, bool direct, bool after_copies, std::uint32_t shared_words) {
     if (after_copies)
       barrier(stages_, compute, access_, shader_access);
     const auto shader = direct ? Device::Shader::direct : Device::Shader::dag;
@@ -293,11 +349,16 @@ public:
       barrier(compute, compute, shader_access, shader_access);
       args.stage_boundaries = 0;
     }
-    dispatch(shader, args, groups);
+    if (shared_words)
+      dispatch(Device::Shader::shared, args, args.workers, 1, shared_words);
+    else
+      dispatch(shader, args, groups);
   }
 
   void rotate(VulkanRotationArguments args) {
-    const auto groups = vulkan_rotation_groups(args);
+    const bool vectorized = args.chunks == 1 && args.cycles >= min_vector_words &&
+                            args.cycles % 4 == 0 && aligned16(args.values);
+    const auto groups = vectorized ? (Index(args.cycles) + 511) / 512 : vulkan_rotation_groups(args);
     const auto x = std::min<Index>(groups, owner_.dispatch_limit_);
     const auto y = args.chunks == 1 ? 1 : 1 + (groups - 1) / x;
     if (y > owner_.dispatch_y_)
@@ -306,15 +367,28 @@ public:
       dispatch(Device::Shader::rotate, args, x, static_cast<std::uint32_t>(y));
       dependency();
     }
-    args.phase = 1;
+    args.phase = vectorized ? 2 : 1;
     dispatch(Device::Shader::rotate, args, x, static_cast<std::uint32_t>(y));
   }
 };
 
 Batch Device::record(const CompressedRelocation &plan, const CompressedRelocationPartition &p,
                      std::span<const Slice> backings, Slice scratch) {
+  if (p.prefer_bands) {
+    if (scratch.size < checked::multiply(p.peak_scratch_units(), plan.unit))
+      throw std::invalid_argument("Vulkan scratch is smaller than the planned requirement");
+    return record_cooperative(plan, p, backings, scratch, {128, 0});
+  }
+  return record_standard(plan, p, backings, scratch);
+}
+
+Batch Device::record_standard(const CompressedRelocation &plan, const CompressedRelocationPartition &p,
+                              std::span<const Slice> backings, Slice scratch) {
   if (plan.unit != 4)
     throw std::invalid_argument("Vulkan requires four-byte transfer units");
+  if (p.shared_words && (p.shared_words > info_.shared_bytes / 4 || !p.limit ||
+                         p.ordered() || !p.waves.empty()))
+    throw std::invalid_argument("invalid shared DAG schedule");
   const auto peak = checked::multiply(p.peak_scratch_units(), plan.unit);
   if (scratch.size < peak || (peak && !scratch.buffer))
     throw std::invalid_argument("Vulkan scratch is smaller than the planned requirement");
@@ -424,24 +498,105 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
     if (p.segments) {
       bool direct_only = false;
       const auto args = encoder.dag_arguments(plan, p, backings, scratch_address, direct_only);
-      encoder.dag(args, direct_only, !ops.empty());
+      encoder.dag(args, direct_only, !ops.empty(), p.shared_words);
     }
     encoder.finish();
     if (!counts.movement_commands() || counts.movement_commands() > p.command_bound())
       throw std::logic_error("recorded Vulkan commands exceed the schedule bound");
   }
-  end_batch(batch);
+  end_submission(batch);
   return batch;
+}
+
+Batch Device::record_cooperative(const CompressedRelocation &plan,
+                                 const CompressedRelocationPartition &p,
+                                 std::span<const Slice> backings, Slice scratch,
+                                 CooperativeOptions options) {
+  if (plan.unit != 4 || !std::has_single_bit(options.lanes) || options.lanes < 16 ||
+      options.lanes > 128 || options.words_per_lane > 128 ||
+      (p.ordered() && (!p.waves.empty() || p.segments || p.scratch)))
+    throw std::invalid_argument("invalid cooperative options or schedule");
+  validate_backings(backings, scratch);
+  if (!plan.writes || p.shared_words)
+    return record_standard(plan, p, backings, scratch);
+  // Temporary operands that vanish during lowering need no device address.
+  // Validate the remaining external writes against the original budget.
+  auto program = cooperative::compile(plan, p, backings, scratch, options);
+  const auto &stats = program.counts;
+  const auto commands = program.steps.size() + p.dag_dispatches() +
+      std::count_if(program.steps.begin(), program.steps.end(), [](auto &s) { return s.tile; });
+  if (!stats.managed_bytes || commands > schedule::max_commands)
+    return record_standard(plan, p, backings, scratch);
+  if (stats.peak_scratch > scratch.size || stats.scratch_writes > p.staged_units()*4 ||
+      stats.peak_scratch > p.peak_scratch_units()*4)
+    throw std::invalid_argument("invalid cooperative scratch extent");
+  const auto scratch_address = stats.peak_scratch ? address(scratch) : 0;
+  auto batch = begin_batch();
+  batch.counts_ = stats;
+  batch.counts_.cooperative = true;
+  if (stats.metadata_bytes) {
+    batch.cooperative_ = allocate(stats.metadata_bytes, true);
+    auto mapped = device_->mapMemory(*batch.cooperative_.memory_, 0, stats.metadata_bytes);
+    std::memcpy(mapped, program.data.data(), stats.metadata_bytes);
+    device_->unmapMemory(*batch.cooperative_.memory_);
+  }
+  Encoder encoder(*this, batch, true);
+  bool first = true;
+  for (auto &step : program.steps) {
+    if (!first)
+      encoder.dependency();
+    first = false;
+    if (step.words) {
+      Operation op{};
+      const auto delta = (std::max(step.src, step.dst)-std::min(step.src, step.dst))/4;
+      MoveArguments args{step.src, step.dst, scratch_address + p.program.peak*4,
+                         step.words, delta, step.tile};
+      if (!step.tile && delta < 128) {
+        // Too few independent residues to fill a group. Stream one tile
+        // in dependency order using shared stripes, without external cuts.
+        args.tile = step.words;
+        args.phase = 1;
+        const auto shader = encoder.move_shader(args);
+        encoder.dispatch(shader, args, 1);
+      } else {
+        op.move = args;
+        encoder.copies(std::span(&op, 1), {});
+      }
+    } else {
+      step.args.table = batch.cooperative_.address();
+      step.args.scratch = scratch_address;
+      encoder.dispatch(step.wave ? Shader::wave : Shader::cooperative,
+                       step.args, step.args.groups, 1, options.lanes);
+    }
+  }
+  if (stats.dag_workers) {
+    bool direct = false;
+    const auto args = encoder.dag_arguments(plan, p, backings, scratch_address, direct);
+    batch.counts_.metadata_bytes += stats.metadata_bytes;
+    encoder.dag(args, direct, !first, std::min<Index>(128, p.span));
+  }
+  encoder.finish();
+  end_submission(batch);
+  return batch;
+}
+
+Batch Device::record_copy(std::span<const Slice> backings, Slice destination) {
+  return record_snapshot({}, backings, destination, true);
 }
 
 Batch Device::record_full(std::span<const Move> requested, std::span<const Slice> backings,
                           Slice scratch) {
+  return record_snapshot(requested, backings, scratch, false);
+}
+
+Batch Device::record_snapshot(std::span<const Move> requested, std::span<const Slice> backings,
+                              Slice scratch, bool copy_only) {
   validate_backings(backings, scratch);
   for (const auto &move : requested)
     check_move_extents(move, backings);
   const auto moves = normalize_moves(requested, 4);
   auto batch = begin_batch();
-  if (!moves.empty()) {
+  if (copy_only || !moves.empty()) {
     std::vector<Index> offsets;
     Index total = 0;
     std::vector<Operation> ops;
@@ -468,7 +623,7 @@ Batch Device::record_full(std::span<const Move> requested, std::span<const Slice
     encoder.copies(ops);
     encoder.finish();
   }
-  end_batch(batch);
+  end_submission(batch);
   return batch;
 }
 
@@ -498,7 +653,7 @@ Batch Device::record_rotation(std::span<const Move> requested, std::span<const S
   Encoder encoder(*this, batch, true);
   encoder.rotate(args);
   encoder.finish();
-  end_batch(batch);
+  end_submission(batch);
   return batch;
 }
 
