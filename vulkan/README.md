@@ -73,9 +73,11 @@ Offsets and lengths must be multiples of four. Source ranges must be pairwise di
 | `gpu.plan(moves, backings)` | A `CompressedRelocation` built from spans of moves and slices. Validates extents and builds the DAG without reading or changing payload data. Reuse it for new contents with the same layout. |
 | `plan.choose_execution(options)` | A `CompressedRelocationPartition` describing the execution schedule. Repeat this step when the scratch grant or WA limit changes. No scratch allocation is made here. |
 | `gpu.record(plan, schedule, backings, scratch)` | A move-only `Batch` with commands and metadata bound to the supplied buffers. Omit the final argument when the required peak is zero. Use the schedule with the plan that produced it. |
-| `gpu.execute(batch)` | Submits once and waits on a fence. Returns `std::optional<double>` in GPU milliseconds, empty when timestamps are unsupported. Record a fresh batch for each execution. |
+| `gpu.execute(batch)` | Submits each command buffer in order and waits for its fence before submitting the next. Returns the sum of GPU timestamp intervals in milliseconds, or an empty `std::optional<double>` when timestamps are unsupported. Record a fresh batch for each execution. |
 
 Keep the device alive longer than its buffers and batches. Retain backing and scratch buffers until the batch has finished and been destroyed. Serialize host calls on each device. If the layout changes, rebuild the plan. If only the data changes, reuse both the plan and schedule. Executing twice applies the relocation twice unless you restore the input.
+
+A batch contains at most **1,024 movement commands per submission**. Each copy call counts once regardless of its region count, and each compute dispatch counts once. Barriers, pipeline bindings and timestamps are outside this count. `batch.counts().submissions` reports the number of submissions. Wall time includes the waits between submissions. Splitting preserves command order and scratch lifetimes. A single long dispatch can still exceed a device watchdog timeout.
 
 ### Options and scratch allocation
 
@@ -86,7 +88,6 @@ Keep the device alive longer than its buffers and batches. Retain backing and sc
 | `mode` | `Mode::automatic` | Try eligible routes. `dag`, `waves`, `snapshot` and `reuse` request individual methods for comparison. |
 | `scratch_bytes` | 0 | Upper bound on external temporary storage for the whole operation. |
 | `write_numerator`, `write_denominator` | 2, 1 | Rational ceiling on total WA. The denominator must be positive and the numerator at least as large. Use 1 and 1 for unit WA. |
-| `wave_limit` | 0 | Zero selects the automatic wave budget. A positive value overrides it. |
 | `chain_dispatch`, `repeat_blocking`, `boundary_staging` | true | Enable chain dispatches, repeat blocking and tiled boundary staging respectively. |
 | `fixed_checkpoints`, `logical_command_limit` | false | Comparison switches for fixed checkpoints and a command limit applied before grouping. |
 
@@ -128,12 +129,12 @@ The device must support Vulkan 1.2, buffer device address, `shaderInt64`, a comp
 
 `Device::plan` builds one compressed DAG. After planning, `choose_execution` decides how to execute it. With `auto`, the scheduler tries reverse waves for the open paths. Each wave starts with destinations that are safe to overwrite and can include an overlapping Move that preserves unread data. Closed cycles run through the DAG cursor in the same batch. The benchmark labels these combinations `waves+dag`. A plain `waves` row means the waves covered all real moves, as they did on all three captures.
 
-The default wave budget ranges from 128 to 256 based on the open volume. If the wave, interval-visit, region or command limit is exceeded, the scheduler drops the entire wave candidate before recording. It then considers an ordered program or direct DAG execution for the original layout. The `dag`, `shared` and `hybrid` profiles explicitly bypass this automatic selection to compare DAG execution methods on the same plan.
+Reverse waves have no separate wave-count limit. Exploration allows up to 1,048,576 interval visits and 16,384 candidate regions. If the visit, region or movement command limit is exceeded, the scheduler drops the entire wave candidate before recording. It then considers an ordered program or direct DAG execution for the original layout. The `dag`, `shared` and `hybrid` profiles explicitly bypass this automatic selection to compare DAG execution methods on the same plan.
 
 - A compact DAG cursor executes real paths, skips virtual edges, and can stage split-path boundaries subject to the grant. Short closed cycles use private words. Two dispatches are used when a boundary stage is required.
 - Snapshot freezes starts in the low part of scratch. Reuse introduces grant-relative checkpoints for closed layouts and can write provisional values to the backing. Repeat blocking widens a proved contiguous dependency chain, using scratch that is free at all sites of the shared code. Scratch lifetimes end after the last read.
 - An overlapping Move uses residue chains in the direction that preserves unread data. With enough scratch and write credit, a separate first dispatch saves tile boundaries and the next dispatch processes the tiles in parallel.
-- The compiler bounds speculative records, program visits and logical transfers. Its separate 16,384-command limit accounts for ordered chain dispatches and the two phases of a staged Move. The driver-specific grouping of independent copy regions can further reduce the recorded count. A rejected ordered program falls back to the complete cursor. The recorder verifies the chosen traffic and command bound.
+- The compiler bounds speculative records, program visits and logical transfers. Its separate 16,384-command limit accounts for ordered chain dispatches and the two phases of a staged Move. The driver-specific grouping of independent copy regions can further reduce the recorded count. The scheduler checks a conservative upper bound for each candidate. It does not compare actual command counts between routes. A rejected ordered program falls back to the complete cursor. The recorder verifies the chosen traffic and command bound.
 - The recorder includes the PR's Intel Mesa copy-region split. Other drivers can group independent same-buffer-pair copies. Chain dispatches keep a bounded list of addresses in push constants and preserve dependencies at both ends.
 
 The measurements compare the sample's cursor, automatic route and full-buffer snapshot. Full uses separate scratch large enough to copy all backings within the declared slice extents. The specialized Rotate route is limited to adjacent two-block exchanges. Forced Snapshot, Reuse and Wave profiles can select the cursor when their eligibility conditions fail. Read the recorded route and reason to distinguish those runs.

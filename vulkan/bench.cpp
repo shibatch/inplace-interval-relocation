@@ -86,8 +86,6 @@ Profile profile(std::string_view text) {
     p.options.repeat_blocking = false;
   else if (p.name == "no-boundary")
     p.options.boundary_staging = false;
-  else if (p.name == "wave128")
-    p.options.wave_limit = 128;
   else if (p.name == "logical-limit")
     p.options.logical_command_limit = true;
   else if (p.name != "auto")
@@ -124,7 +122,7 @@ void skip(const std::string &case_name, unsigned trial, const Profile &p,
   std::cout << csv(case_name) << ',' << csv(p.name) << ',' << trial << ",skipped,,"
             << csv(reason) << ',' << p.options.scratch_bytes << ','
             << p.options.write_numerator;
-  for (int field = 8; field < 39; ++field)
+  for (int field = 8; field < 40; ++field)
     std::cout << ',';
   std::cout << '\n' << std::flush;
 }
@@ -158,7 +156,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                "managed_wa,total_wa,peak_scratch,logical_transfers,copy_commands,copy_regions,dispatches,"
                "barriers,movement_commands,dag_workers,metadata_bytes,chain_dispatches,"
                "waves,ordered_calls,blocked_repeats,command_bound,shared_bytes_per_group,rotations,rotation_batches,"
-               "cycle_groups,cooperative_groups,active_lanes,lane_slots\n";
+               "cycle_groups,cooperative_groups,active_lanes,lane_slots,submissions\n";
   const auto full = std::accumulate(extents.begin(), extents.end(), std::uint64_t{});
   for (unsigned trial = 0; trial <= rounds; ++trial) {
     for (std::size_t i = 0; i < profiles.size(); ++i) {
@@ -244,7 +242,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                   << selected.waves.size() << ',' << selected.program.calls << ',' << selected.program.blocks << ','
                   << selected.command_bound() << ',' << shared_bytes
                   << ',' << counts.rotations << ',' << counts.rotation_batches << ',' << counts.cycle_groups
-                  << ',' << counts.cooperative_groups << ',' << counts.active_lanes << ',' << counts.lane_slots << '\n' << std::flush;
+                  << ',' << counts.cooperative_groups << ',' << counts.active_lanes << ',' << counts.lane_slots << ',' << counts.submissions << '\n' << std::flush;
       } catch (const vk::OutOfDeviceMemoryError &err) {
         skip(name, trial, profile, err.what());
         profile.unavailable = true;

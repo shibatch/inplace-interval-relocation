@@ -152,6 +152,21 @@ class Encoder {
   Batch &batch_;
   vk::CommandBuffer cmd_;
   const Device::Pipeline *bound_ = nullptr;
+  std::size_t movements_ = 0;
+
+  // Split only when the next movement is known, never after an exact
+  // multiple at the end. A command buffer starts with no bound pipeline.
+  void begin_movement() {
+    if (movements_ == max_movements_per_submit) {
+      owner_.end_submission(batch_);
+      cmd_ = owner_.begin_submission(batch_);
+      bound_ = nullptr;
+      dependency(); // Make earlier writes visible to the new submission.
+      movements_ = 0;
+    }
+    ++movements_;
+  }
+
   Stages stages_;
   Access access_;
   static constexpr auto dependencies =
@@ -164,7 +179,7 @@ class Encoder {
 
 public:
   Encoder(Device &owner, Batch &batch, bool has_compute)
-      : owner_(owner), batch_(batch), cmd_(*batch.command_),
+      : owner_(owner), batch_(batch), cmd_(*batch.submissions_.back().command),
         stages_(has_compute ? all_stages : Stages(transfer)),
         access_(has_compute ? all_access : transfer_access) {
     barrier(dependencies, stages_, all_access | vk::AccessFlagBits::eHostWrite, access_);
@@ -176,6 +191,7 @@ public:
   template <class Args>
   void dispatch(Device::Shader shader, const Args &args, Index x, std::uint32_t y = 1,
                 std::uint32_t shared_words = 0) {
+    begin_movement();
     const auto &pipeline = owner_.pipeline(shader, shared_words, x);
     if (&pipeline != bound_) {
       cmd_.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline.program);
@@ -237,6 +253,7 @@ public:
         while (!owner_.split_driver_ && i < ops.size() && !ops[i].barrier && !ops[i].move &&
                !ops[i].chain && ops[i].source == op.source && ops[i].destination == op.destination)
           regions.push_back(ops[i++].region);
+        begin_movement();
         cmd_.copyBuffer(op.source, op.destination, regions);
         ++batch_.counts_.copy_commands;
         batch_.counts_.copy_regions += regions.size();
@@ -477,7 +494,7 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
     if (!counts.movement_commands() || counts.movement_commands() > p.command_bound())
       throw std::logic_error("recorded Vulkan commands exceed the schedule bound");
   }
-  end_batch(batch);
+  end_submission(batch);
   return batch;
 }
 
@@ -548,7 +565,7 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
     encoder.dag(args, direct, !first, std::min<Index>(128, p.span));
   }
   encoder.finish();
-  end_batch(batch);
+  end_submission(batch);
   return batch;
 }
 
@@ -586,7 +603,7 @@ Batch Device::record_full(std::span<const Move> requested, std::span<const Slice
     encoder.copies(ops);
     encoder.finish();
   }
-  end_batch(batch);
+  end_submission(batch);
   return batch;
 }
 
@@ -616,7 +633,7 @@ Batch Device::record_rotation(std::span<const Move> requested, std::span<const S
   Encoder encoder(*this, batch, true);
   encoder.rotate(args);
   encoder.finish();
-  end_batch(batch);
+  end_submission(batch);
   return batch;
 }
 

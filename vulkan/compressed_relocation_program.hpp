@@ -9,7 +9,7 @@ namespace relocation_vk::schedule {
 // compressed cursor remain valid without expanding the dynamic copy count.
 inline constexpr std::size_t max_commands = 16384, max_records = 8 * max_commands;
 inline constexpr std::size_t max_transfers = max_records;
-inline constexpr std::uint64_t workgroup_units = 128, tile_units = 4096;
+inline constexpr std::uint64_t tile_units = 4096;
 struct BudgetExceeded {};
 
 // A 128-byte push block holds the word count, length and 15 addresses.

@@ -141,12 +141,11 @@ def experiment(cases, suite):
         layout_controls = {
             'Coprime rotation': ('no-block', 'no-boundary'),
             'Three blocks': ('no-block', 'no-chain', 'no-boundary', 'logical-limit', 'fixed'),
-            'Gaps 64': ('no-chain', 'no-boundary', 'logical-limit', 'wave128'),
+            'Gaps 64': ('no-chain', 'no-boundary', 'logical-limit'),
             'Right shift 4096 B': ('no-boundary',),
             'Left shift 4096 B': ('no-boundary',),
             'Aligned 256 seed 20261226': ('fixed', 'no-chain', 'no-block'),
             'Random 1024': ('fixed', 'no-chain', 'logical-limit'),
-            'Capture-109': ('wave128',),
         }
         for name, variants in layout_controls.items():
             if name in cases:

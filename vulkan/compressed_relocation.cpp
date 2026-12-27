@@ -507,11 +507,7 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
   constexpr std::size_t max_operations = schedule::max_commands, max_interval_visits = 1u << 20;
   const auto extra = relocation_allowance(*this, numerator, denominator);
   const auto geometry = shape();
-  // Extend the 128-wave budget only when there is at least one workgroup
-  // of payload per allowed round on average. A chain of scalar copies pays
-  // a full dependency barrier per word, even on an otherwise idle queue.
-  const auto max_waves = options.wave_limit ? options.wave_limit :
-      std::clamp<Index>(geometry.open_units / schedule::workgroup_units, 128, 256);
+  // Bound exploration by visits, regions and commands regardless of wave count.
   const auto scratch_units = scratch_bytes / unit;
   const auto compute = [&](std::string_view reason) {
     std::string_view rejection;
@@ -585,8 +581,6 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
     return std::pair(copy.source.buffer_id, copy.destination.buffer_id);
   };
   while (copied < geometry.open_units) {
-    if (result.waves.size() == max_waves)
-      return compute("open_paths_exceed_wave_limit");
     if (pending.size() > max_interval_visits - visits)
       return compute("open_paths_exceed_interval_visit_limit");
     visits += pending.size();

@@ -268,39 +268,57 @@ void Device::download(Slice slice, void *data) { transfer(slice, data, false); }
 Batch Device::begin_batch() {
   Batch result;
   result.owner_ = this;
-  result.command_ = command();
   result.fence_ = device_->createFenceUnique({});
-  result.command_->begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-  if (info_.timestamp_bits) {
-    result.timestamps_ = device_->createQueryPoolUnique({{}, vk::QueryType::eTimestamp, 2});
-    result.command_->resetQueryPool(*result.timestamps_, 0, 2);
-    result.command_->writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *result.timestamps_, 0);
-  }
+  begin_submission(result);
   return result;
 }
 
-void Device::end_batch(Batch &batch) {
-  if (batch.timestamps_)
-    batch.command_->writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *batch.timestamps_, 1);
-  batch.command_->end();
+vk::CommandBuffer Device::begin_submission(Batch &batch) {
+  auto &part = batch.submissions_.emplace_back();
+  part.command = command();
+  part.command->begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+  if (info_.timestamp_bits) {
+    part.timestamps = device_->createQueryPoolUnique({{}, vk::QueryType::eTimestamp, 2});
+    part.command->resetQueryPool(*part.timestamps, 0, 2);
+    part.command->writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *part.timestamps, 0);
+  }
+  return *part.command;
+}
+
+void Device::end_submission(Batch &batch) {
+  auto &part = batch.submissions_.back();
+  if (part.timestamps)
+    part.command->writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *part.timestamps, 1);
+  part.command->end();
+  batch.counts_.submissions = batch.submissions_.size();
 }
 
 std::optional<double> Device::execute(Batch &batch) {
-  if (batch.owner_ != this || !batch.command_)
+  if (batch.owner_ != this || batch.submissions_.empty())
     throw std::invalid_argument("Vulkan batch is absent or already submitted");
-  submit(*batch.command_, *batch.fence_);
+  // A partial execution cannot be replayed, even if a later submit fails.
+  batch.owner_ = nullptr;
+  for (std::size_t i = 0; i < batch.submissions_.size(); ++i) {
+    if (i)
+      device_->resetFences(*batch.fence_);
+    submit(*batch.submissions_[i].command, *batch.fence_);
+  }
   batch.completed_at_ = std::chrono::steady_clock::now();
-  batch.command_.reset();
-  if (!batch.timestamps_)
+  auto parts = std::move(batch.submissions_);
+  if (!info_.timestamp_bits)
     return {};
-  std::array<std::uint64_t, 2> values{};
-  const auto result = device_->getQueryPoolResults(*batch.timestamps_, 0, 2, sizeof(values),
-      values.data(), sizeof(values[0]), vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait);
-  if (result != vk::Result::eSuccess)
-    throw std::runtime_error("Vulkan timestamp query failed");
   const auto mask = info_.timestamp_bits == 64 ? UINT64_MAX :
                     (std::uint64_t{1} << info_.timestamp_bits) - 1;
-  return ((values[1] - values[0]) & mask) * info_.timestamp_period / 1e6;
+  double ticks = 0;
+  for (const auto &part : parts) {
+    std::array<std::uint64_t, 2> values{};
+    const auto result = device_->getQueryPoolResults(*part.timestamps, 0, 2, sizeof(values),
+        values.data(), sizeof(values[0]), vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait);
+    if (result != vk::Result::eSuccess)
+      throw std::runtime_error("Vulkan timestamp query failed");
+    ticks += (values[1] - values[0]) & mask;
+  }
+  return ticks * info_.timestamp_period / 1e6;
 }
 
 CompressedRelocationPartition Device::shared_schedule(const CompressedRelocation &plan,

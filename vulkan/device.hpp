@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace relocation_vk {
 
@@ -51,13 +52,15 @@ struct CooperativeOptions {
   std::uint32_t words_per_lane = 4;
 };
 
+inline constexpr std::size_t max_movements_per_submit = 1024;
+
 struct Counts {
   std::uint64_t rotations = 0, rotation_batches = 0, cycle_groups = 0;
   std::uint64_t cooperative_groups = 0, active_lanes = 0, lane_slots = 0;
   std::uint64_t managed_bytes = 0, scratch_writes = 0, peak_scratch = 0;
   std::uint64_t logical_transfers = 0, dag_workers = 0, metadata_bytes = 0;
   std::size_t copy_commands = 0, copy_regions = 0, dispatches = 0, barriers = 0;
-  std::size_t chain_dispatches = 0;
+  std::size_t chain_dispatches = 0, submissions = 0;
   std::size_t movement_commands() const { return copy_commands + dispatches; }
 };
 
@@ -66,9 +69,12 @@ class Batch {
   friend class Encoder;
   const Device *owner_ = nullptr;
   Buffer metadata_, cooperative_;
-  vk::UniqueQueryPool timestamps_;
+  struct Submission {
+    vk::UniqueQueryPool timestamps;
+    vk::UniqueCommandBuffer command;
+  };
   vk::UniqueFence fence_;
-  vk::UniqueCommandBuffer command_;
+  std::vector<Submission> submissions_;
   Counts counts_;
   std::chrono::steady_clock::time_point completed_at_{};
 
@@ -131,7 +137,8 @@ private:
   vk::UniqueCommandBuffer command();
   void submit(vk::CommandBuffer command, vk::Fence fence);
   Batch begin_batch();
-  void end_batch(Batch &batch);
+  vk::CommandBuffer begin_submission(Batch &);
+  void end_submission(Batch &);
   const Pipeline &pipeline(Shader, std::uint32_t specialization_value, std::uint64_t groups);
 
   vk::UniqueInstance instance_;

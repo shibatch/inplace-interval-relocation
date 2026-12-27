@@ -58,7 +58,7 @@ void trial(Device &gpu, std::span<const Move> moves, std::span<const std::uint64
   seen.rejected |= !selected.program.rejection.empty();
   seen.grouped_limit |= selected.ordered() && selected.program.calls > schedule::max_commands;
   seen.wave_fallback |= selected.waves.empty() && selected.segments &&
-                        selected.lowering_reason == "open_paths_exceed_wave_limit";
+                        selected.lowering_reason == "open_paths_exceed_region_limit";
   seen.logical_fallback |= selected.segments &&
                            selected.program.rejection == "program_logical_command_limit";
   scratch.mark_unused(counts.peak_scratch);
@@ -328,9 +328,34 @@ void directed(Device &gpu, Coverage &seen) {
   trial(gpu, command_limit, large, {.scratch_bytes = 4}, seen);
   trial(gpu, command_limit, large, {.scratch_bytes = 4, .logical_command_limit = true}, seen);
   const std::array<std::uint64_t, 2> two_backings{65792, 65792};
-  const std::array alternating{Move{{0, 0}, {1, 0}, 32768}, Move{{1, 0}, {0, 4}, 32768}};
-  trial(gpu, alternating, two_backings,
-        {.mode = Mode::waves, .scratch_bytes = 4096, .wave_limit = 1}, seen);
+  // A single open path alternates between backings. Each wave can peel
+  // exactly one word. Exercise copy and dispatch splits with live dependencies.
+  for (unsigned n : {1023u, 1024u, 1025u, 2049u}) {
+    const std::array alternating{Move{{0, 0}, {1, 0}, 4 * ((n + 1) / 2)},
+                                 Move{{1, 0}, {0, 4}, 4 * (n / 2)}};
+    Fixture path(gpu, alternating, two_backings);
+    const auto plan = gpu.plan(alternating, path.backings());
+    const auto waves = plan.choose_execution({});
+    require(waves.waves.size() == n, "unexpected wave truncation");
+    for (bool cooperative : {false, true}) {
+      path.restore();
+      auto batch = cooperative ? gpu.record_cooperative(plan, waves, path.backings())
+                               : gpu.record(plan, waves, path.backings());
+      const auto &counts = batch.counts();
+      require((cooperative ? counts.dispatches : counts.copy_commands) == n &&
+                  counts.submissions == (n + 1023) / 1024, "incorrect submission split");
+      const auto elapsed = gpu.execute(batch);
+      require(elapsed.has_value() == (gpu.info().timestamp_bits != 0), "missing batch timestamp");
+      path.verify();
+      try {
+        gpu.execute(batch);
+        throw std::logic_error("resubmitted a one-time batch");
+      } catch (const std::invalid_argument &) {
+      }
+    }
+  }
+  const std::array alternating{Move{{0, 0}, {1, 0}, 32772}, Move{{1, 0}, {0, 4}, 32772}};
+  trial(gpu, alternating, two_backings, {.mode = Mode::waves, .scratch_bytes = 4096}, seen);
   const std::array independent{Move{{0, 0}, {0, 4}, 65536}, Move{{1, 256}, {1, 0}, 65536}};
   trial(gpu, independent, two_backings, {.scratch_bytes = 4096}, seen);
   const auto rotation = swap(3072, 3080);

@@ -14,8 +14,6 @@ enum class Mode { automatic, dag, snapshot, reuse, waves };
 struct Options {
   Mode mode = Mode::automatic;
   std::uint64_t scratch_bytes = 0, write_numerator = 2, write_denominator = 1;
-  // Zero uses the open-volume-dependent bound from PR #512.
-  std::uint32_t wave_limit = 0;
   bool fixed_checkpoints = false, chain_dispatch = true, repeat_blocking = true;
   bool boundary_staging = true, logical_command_limit = false;
 };

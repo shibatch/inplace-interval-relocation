@@ -241,7 +241,7 @@ See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for total times, GPU timings, scra
 
 | Layout | Auto route | Auto Plan | Full Plan | Auto Exec | Full Exec |
 | --- | --- | --- | --- | --- | --- |
-| Aligned 1024 | Reuse | 6.794 | 0.476 | 5.953 | **2.315** |
+| Aligned 1024 | Reuse | 6.804 | 0.483 | 5.970 | **2.308** |
 | Aligned 256 seed 20261226 | Reuse | 1.621 | 0.291 | 1.034 | **0.535** |
 | Aligned 256 seed 20261227 | Reuse | 1.601 | 0.298 | 0.970 | **0.519** |
 | Aligned 256 seed 512 | Reuse | 1.615 | 0.296 | 0.993 | **0.523** |
@@ -252,14 +252,14 @@ See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for total times, GPU timings, scra
 | Disjoint copy | Reverse waves | 0.232 | 0.229 | **0.098** | 0.285 |
 | Equal swap | DAG | 0.402 | 0.239 | **0.748** | 1.402 |
 | Fibonacci swap | Reuse | 0.368 | 0.295 | **0.743** | 3.060 |
-| Gaps 64 | Snapshot | 12.544 | 0.348 | 19.809 | **4.452** |
+| Gaps 64 | Reverse waves | 8.394 | 0.314 | 6.466 | **4.458** |
 | Left shift 1048576 B | Reverse waves | 0.276 | 0.270 | **0.359** | 0.732 |
 | Left shift 256 B | Reverse waves | 0.247 | 0.237 | **0.375** | 0.705 |
 | Left shift 4096 B | Reverse waves | 0.240 | 0.225 | **0.362** | 0.699 |
 | Near-equal swap | Snapshot | 0.356 | 0.248 | **0.774** | 4.226 |
 | Random 1024 | Reuse | 21.514 | 0.587 | **32.256** | 50.024 |
 | Random 16 | Reuse | 0.435 | 0.293 | **0.281** | 0.897 |
-| Random 256 | Reuse | 4.304 | 0.370 | **7.270** | 16.563 |
+| Random 256 | Reuse | 4.543 | 0.370 | **7.320** | 16.570 |
 | Random 64 | Reuse | 1.042 | 0.315 | **1.393** | 2.867 |
 | Random 64 seed 20261226 | Reuse | 0.532 | 0.252 | 0.299 | **0.232** |
 | Random 64 seed 20261227 | Snapshot | 0.452 | 0.239 | 0.220 | **0.162** |
