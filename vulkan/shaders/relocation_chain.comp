@@ -1,0 +1,33 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Word {
+    uint value;
+};
+layout(push_constant) uniform Chain {
+    uint words;
+    uint count;
+    uint64_t address[15];
+} args;
+layout(local_size_x = 128) in;
+
+// Each next store replaces exactly the previous source. The host proves
+// disjoint bands, with one optional return to the first destination.
+// Keep that first store in a register in case the last link reads it.
+void main() {
+    for (uint64_t lane = gl_GlobalInvocationID.x; lane < args.words;
+         lane += uint64_t(gl_NumWorkGroups.x) * 128ul) {
+        uint64_t offset = 4ul * lane;
+        uint64_t dst = args.address[0];
+        uint64_t src = args.address[1];
+        uint first = Word(src + offset).value;
+        Word(dst + offset).value = first;
+        for (uint i = 2u; i <= args.count; ++i) {
+            dst = src;
+            src = args.address[i];
+            uint next = src == args.address[0] ? first : Word(src + offset).value;
+            Word(dst + offset).value = next;
+        }
+    }
+}

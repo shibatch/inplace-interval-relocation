@@ -1,0 +1,234 @@
+#include "fixture.hpp"
+
+#include <charconv>
+#include <iomanip>
+#include <iostream>
+#include <numeric>
+#include <string_view>
+
+using namespace relocation_vk;
+using namespace relocation_vk::testing;
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+struct Profile {
+  std::string name;
+  Options options;
+  bool full = false, rotate = false;
+  bool unavailable = false;
+};
+
+std::uint64_t number(std::string_view text) {
+  std::uint64_t value = 0;
+  const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (err != std::errc{} || end != text.data() + text.size())
+    throw std::invalid_argument("expected an unsigned profile argument");
+  return value;
+}
+
+Profile profile(std::string_view text) {
+  const auto a = text.find(':');
+  const auto b = a == text.npos ? text.npos : text.find(':', a + 1);
+  if (b == text.npos)
+    throw std::invalid_argument("expected mode:grant-bytes:wa-thousandths");
+  Profile p;
+  p.name = text.substr(0, a);
+  p.options.scratch_bytes = number(text.substr(a + 1, b - a - 1));
+  p.options.write_numerator = number(text.substr(b + 1));
+  p.options.write_denominator = 1000;
+  if (p.options.scratch_bytes % 4 || p.options.write_numerator < 1000)
+    throw std::invalid_argument("scratch must be word aligned and amplification at least 1.000");
+  if (p.name == "dag")
+    p.options.mode = Mode::dag;
+  else if (p.name == "snapshot")
+    p.options.mode = Mode::snapshot;
+  else if (p.name == "reuse")
+    p.options.mode = Mode::reuse;
+  else if (p.name == "waves")
+    p.options.mode = Mode::waves;
+  else if (p.name == "full")
+    p.full = true;
+  else if (p.name == "rotate")
+    p.rotate = true;
+  else if (p.name == "fixed")
+    p.options.fixed_checkpoints = true;
+  else if (p.name == "no-chain")
+    p.options.chain_dispatch = false;
+  else if (p.name == "no-block")
+    p.options.repeat_blocking = false;
+  else if (p.name == "no-boundary")
+    p.options.boundary_staging = false;
+  else if (p.name == "wave128")
+    p.options.wave_limit = 128;
+  else if (p.name == "logical-limit")
+    p.options.logical_command_limit = true;
+  else if (p.name != "auto")
+    throw std::invalid_argument("unknown Vulkan benchmark profile");
+  return p;
+}
+
+std::string csv(std::string_view str) {
+  std::string value = "\"";
+  for (char ch : str) {
+    value += ch;
+    if (ch == '"')
+      value += ch;
+  }
+  return value + '"';
+}
+
+double ms(Clock::time_point start, Clock::time_point end) {
+  return std::chrono::duration<double, std::milli>(end - start).count();
+}
+
+std::string_view actual(const CompressedRelocationPartition &p) {
+  if (p.ordered())
+    return p.program.stages > 1 ? "reuse" : "snapshot";
+  if (!p.waves.empty())
+    return p.segments ? "waves+dag" : "waves";
+  return "dag";
+}
+
+void skip(const std::string &case_name, unsigned trial, const Profile &p,
+          std::string_view reason) {
+  std::cout << csv(case_name) << ',' << csv(p.name) << ',' << trial << ",skipped,,"
+            << csv(reason) << ',' << p.options.scratch_bytes << ','
+            << p.options.write_numerator;
+  for (int field = 8; field < 32; ++field)
+    std::cout << ',';
+  std::cout << '\n' << std::flush;
+}
+
+void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profile> profiles) {
+  std::size_t count;
+  if (!(std::cin >> count) || count > 1000000)
+    throw std::invalid_argument("invalid Vulkan fixture record count");
+  std::vector<Move> moves(count);
+  std::vector<std::uint64_t> extents;
+  std::uint64_t volume = 0;
+  for (auto &m : moves) {
+    if (!(std::cin >> m.source.buffer_id >> m.source.byte_offset >>
+          m.destination.buffer_id >> m.destination.byte_offset >> m.bytes))
+      throw std::invalid_argument("truncated Vulkan fixture");
+    for (const auto at : {m.source, m.destination}) {
+      if (at.buffer_id > 1023)
+        throw std::invalid_argument("benchmark fixture uses dense backing IDs");
+      extents.resize(std::max(extents.size(), std::size_t(at.buffer_id) + 1));
+      extents[at.buffer_id] = std::max(extents[at.buffer_id],
+          checked::add(at.byte_offset, static_cast<std::uint64_t>(m.bytes)));
+    }
+    if (m.source != m.destination)
+      volume = checked::add(volume, static_cast<std::uint64_t>(m.bytes));
+  }
+  if (extents.empty() || !volume)
+    throw std::invalid_argument("empty Vulkan performance fixture");
+  Fixture fixture(gpu, moves, extents);
+  std::cout << "case,profile,trial,status,route,reason,grant_bytes,wa_milli,"
+               "plan_ms,schedule_ms,record_ms,gpu_ms,total_ms,moved_bytes,managed_bytes,scratch_writes,"
+               "managed_wa,total_wa,peak_scratch,logical_transfers,copy_commands,copy_regions,dispatches,"
+               "barriers,movement_commands,dag_workers,metadata_bytes,chain_dispatches,"
+               "waves,ordered_calls,blocked_repeats,command_bound\n";
+  const auto full = std::accumulate(extents.begin(), extents.end(), std::uint64_t{});
+  for (unsigned trial = 0; trial <= rounds; ++trial) {
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+      auto &profile = profiles[(i + trial) % profiles.size()];
+      if (profile.unavailable)
+        continue;
+      const auto &options = profile.options;
+      const auto capacity = profile.full ? full : options.scratch_bytes;
+      if (capacity > gpu.info().device_heap_bytes || full > gpu.info().device_heap_bytes - capacity) {
+        skip(name, trial, profile, "combined backing and scratch exceed the device-local heap");
+        profile.unavailable = true;
+        continue;
+      }
+      try {
+        Scratch scratch(gpu, capacity);
+        fixture.restore();
+        const auto start = Clock::now();
+        const auto plan = profile.full || profile.rotate ? CompressedRelocation{} :
+                         gpu.plan(moves, fixture.backings());
+        const auto reduced = Clock::now();
+        const auto selected = profile.full || profile.rotate ? CompressedRelocationPartition{} :
+                             plan.choose_execution(options);
+        const auto scheduled = Clock::now();
+        // Guard restoration is outside the timed section. The initial begin
+        // and end guards were written by Scratch before the timer started.
+        auto batch = profile.full ? gpu.record_full(moves, fixture.backings(), scratch.lease()) :
+                     profile.rotate ? gpu.record_rotation(moves, fixture.backings(), scratch.lease()) :
+                     gpu.record(plan, selected, fixture.backings(), scratch.lease());
+        const auto recorded = Clock::now();
+        const auto elapsed_gpu = gpu.execute(batch);
+        const auto finished = batch.completed_at();
+        const auto &counts = batch.counts();
+        if (!profile.full)
+          check_budget(counts, volume, options);
+        if (!profile.full && !profile.rotate)
+          require(counts.peak_scratch == selected.peak_scratch_units() * 4 &&
+                      counts.scratch_writes == selected.staged_units() * 4 &&
+                      counts.managed_bytes == (plan.writes + selected.provisional) * 4,
+                  "Vulkan benchmark counters disagree with the selected schedule");
+        fixture.verify();
+        scratch.verify(capacity); // The focused tests also verify the unused portion inside the grant.
+        const auto route = profile.full ? "full" : profile.rotate ? "rotate" : actual(selected);
+        std::string_view reason = selected.program.rejection;
+        if (reason.empty())
+          reason = selected.fallback_reason.empty() ? selected.lowering_reason : selected.fallback_reason;
+        std::cout << csv(name) << ',' << csv(profile.name) << ',' << trial << ",ok,"
+                  << csv(route) << ',' << csv(reason) << ',' << capacity << ','
+                  << (profile.full ? 0 : options.write_numerator) << ','
+                  << std::fixed << std::setprecision(6)
+                  << (profile.full || profile.rotate ? 0 : ms(start, reduced)) << ','
+                  << (profile.full || profile.rotate ? 0 : ms(reduced, scheduled)) << ','
+                  << ms(scheduled, recorded) << ',';
+        if (elapsed_gpu)
+          std::cout << *elapsed_gpu;
+        std::cout << ',' << ms(start, finished) << ',' << volume << ',' << counts.managed_bytes
+                  << ',' << counts.scratch_writes << ','
+                  << static_cast<double>(counts.managed_bytes) / volume << ','
+                  << (static_cast<double>(counts.managed_bytes) + counts.scratch_writes) / volume
+                  << ',' << counts.peak_scratch << ',' << counts.logical_transfers << ','
+                  << counts.copy_commands << ',' << counts.copy_regions << ',' << counts.dispatches << ','
+                  << counts.barriers << ',' << counts.movement_commands() << ',' << counts.dag_workers << ','
+                  << counts.metadata_bytes << ',' << counts.chain_dispatches << ','
+                  << selected.waves.size() << ',' << selected.program.calls << ',' << selected.program.blocks << ','
+                  << selected.command_bound() << '\n' << std::flush;
+      } catch (const vk::OutOfDeviceMemoryError &err) {
+        skip(name, trial, profile, err.what());
+        profile.unavailable = true;
+      } catch (const std::length_error &err) {
+        skip(name, trial, profile, err.what());
+        profile.unavailable = true;
+      }
+    }
+  }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    if (argc == 2 && std::string_view(argv[1]) == "--list") {
+      std::uint32_t i = 0;
+      for (const auto &name : Device::devices())
+        std::cout << i++ << '\t' << name << '\n';
+      return 0;
+    }
+    if (argc < 5)
+      throw std::invalid_argument("usage: relocation_vk_bench DEVICE ROUNDS CASE MODE:SCRATCH:WA [...]");
+    Device gpu(static_cast<std::uint32_t>(number(argv[1])));
+    const auto rounds = number(argv[2]);
+    if (rounds > 1000)
+      throw std::invalid_argument("benchmark round count is too large");
+    std::cerr << gpu.info().name << " / " << gpu.info().driver << ' ' << gpu.info().driver_info
+              << " / Vulkan " << VK_API_VERSION_MAJOR(gpu.info().api_version) << '.'
+              << VK_API_VERSION_MINOR(gpu.info().api_version) << '.' << VK_API_VERSION_PATCH(gpu.info().api_version)
+              << " / timestamp bits " << gpu.info().timestamp_bits << '\n';
+    std::vector<Profile> profiles;
+    for (int i = 4; i < argc; ++i)
+      profiles.push_back(profile(argv[i]));
+    benchmark(gpu, argv[3], static_cast<unsigned>(rounds), std::move(profiles));
+  } catch (const std::exception &err) {
+    std::cerr << err.what() << '\n';
+    return 1;
+  }
+}
