@@ -4,7 +4,7 @@ The [Vulkan sample](vulkan/README.md) describes the build, API, device requireme
 
 ## Single-copy baseline on the RTX 5060 Ti
 
-The [README comparison](README.md#auto-vs-full-on-the-rtx-5060-ti) and this table use the same run of the `auto-full` suite. Each layout has one warm-up and three timed trials per method, rotating the order. Other suites below were measured separately.
+The [README comparison](README.md#auto-vs-full-on-the-rtx-5060-ti) and this table use the same run of the `auto-full` suite. Each layout has one warm-up and three timed trials per method, rotating the order. The other suites starting at [Automatic recorder selection](#automatic-recorder-selection) were measured before the copy-tail optimization.
 
 **Copy bytes** is the sum of backing extents, including gaps. **Full bytes** adds the nonidentity intervals written to their destinations (**Moved bytes**). Each column counts bytes written. The same number of bytes is read. Copy leaves the data in a separate buffer, so it does not perform the relocation.
 
@@ -14,66 +14,74 @@ Times are medians in ms. Copy Plan records the commands, Copy Exec includes subm
 
 | Layout | Copy bytes | Moved bytes | Full bytes | Copy Plan | Copy Exec | Copy GPU |
 | --- | --- | --- | --- | --- | --- | --- |
-| Aligned 1024 | 96,165,888 | 96,165,888 | 192,331,776 | 0.2921 | 0.525 | 0.477 |
-| Aligned 256 seed 20261226 | 22,925,312 | 22,925,312 | 45,850,624 | 0.2168 | 0.139 | 0.093 |
-| Aligned 256 seed 20261227 | 22,282,240 | 22,282,240 | 44,564,480 | 0.2205 | 0.131 | 0.091 |
-| Aligned 256 seed 512 | 22,892,544 | 22,892,544 | 45,785,088 | 0.2187 | 0.135 | 0.093 |
-| Capture-109 | 4,684,786,160 | 4,072,341,504 | 8,757,127,664 | 0.2870 | 23.924 | 23.734 |
-| Capture-254 | 4,700,110,720 | 4,023,140,352 | 8,723,251,072 | 0.2921 | 23.905 | 23.840 |
-| Capture-261 | 4,710,796,288 | 4,027,624,448 | 8,738,420,736 | 0.2899 | 24.087 | 23.897 |
-| Coprime rotation | 16,777,212 | 16,777,212 | 33,554,424 | 0.2215 | 0.282 | 0.243 |
-| Disjoint copy | 33,554,432 | 16,777,216 | 50,331,648 | 0.2265 | 0.193 | 0.157 |
-| Equal swap | 134,217,728 | 134,217,728 | 268,435,456 | 0.2304 | 0.708 | 0.669 |
-| Fibonacci swap | 96,631,268 | 96,631,268 | 193,262,536 | 0.2941 | 1.557 | 1.511 |
-| Gaps 64 | 148,443,804 | 146,407,780 | 294,851,584 | 0.2877 | 2.365 | 2.319 |
-| Left shift 1048576 B | 68,157,440 | 67,108,864 | 135,266,304 | 0.2731 | 0.380 | 0.336 |
-| Left shift 256 B | 67,109,120 | 67,108,864 | 134,217,984 | 0.2321 | 0.371 | 0.331 |
-| Left shift 4096 B | 67,112,960 | 67,108,864 | 134,221,824 | 0.2312 | 0.373 | 0.332 |
-| Near-equal swap | 134,217,732 | 134,217,732 | 268,435,464 | 0.2285 | 2.137 | 2.097 |
-| Random 1024 | 2,220,906,456 | 2,220,906,456 | 4,441,812,912 | 0.2859 | 18.158 | 18.100 |
-| Random 16 | 36,833,928 | 36,833,928 | 73,667,856 | 0.2884 | 0.348 | 0.304 |
-| Random 256 | 545,462,628 | 545,462,628 | 1,090,925,256 | 0.2866 | 8.560 | 8.511 |
-| Random 64 | 126,967,976 | 126,967,976 | 253,935,952 | 0.2880 | 1.074 | 1.031 |
-| Random 64 seed 20261226 | 5,814,388 | 5,814,388 | 11,628,776 | 0.2189 | 0.133 | 0.087 |
-| Random 64 seed 20261227 | 5,650,576 | 5,650,576 | 11,301,152 | 0.2137 | 0.070 | 0.023 |
-| Random 64 seed 512 | 5,617,308 | 5,617,308 | 11,234,616 | 0.2211 | 0.128 | 0.083 |
-| Right shift 1048576 B | 68,157,440 | 67,108,864 | 135,266,304 | 0.2686 | 0.386 | 0.342 |
-| Right shift 256 B | 67,109,120 | 67,108,864 | 134,217,984 | 0.2279 | 0.375 | 0.337 |
-| Right shift 4096 B | 67,112,960 | 67,108,864 | 134,221,824 | 0.2277 | 0.376 | 0.335 |
-| Single cycle | 16,777,216 | 16,777,216 | 33,554,432 | 0.2233 | 0.105 | 0.065 |
-| Skew swap | 67,108,868 | 67,108,868 | 134,217,736 | 0.2298 | 1.092 | 1.052 |
-| Three blocks | 123,033,016 | 123,033,016 | 246,066,032 | 0.2838 | 1.041 | 0.996 |
+| Aligned 1024 | 96,165,888 | 96,165,888 | 192,331,776 | 0.2913 | 0.520 | 0.475 |
+| Aligned 256 seed 20261226 | 22,925,312 | 22,925,312 | 45,850,624 | 0.2224 | 0.137 | 0.093 |
+| Aligned 256 seed 20261227 | 22,282,240 | 22,282,240 | 44,564,480 | 0.2175 | 0.137 | 0.091 |
+| Aligned 256 seed 512 | 22,892,544 | 22,892,544 | 45,785,088 | 0.2142 | 0.138 | 0.093 |
+| Capture-109 | 4,684,786,160 | 4,072,341,504 | 8,757,127,664 | 0.2807 | 23.846 | 23.567 |
+| Capture-254 | 4,700,110,720 | 4,023,140,352 | 8,723,251,072 | 0.2879 | 23.930 | 23.854 |
+| Capture-261 | 4,710,796,288 | 4,027,624,448 | 8,738,420,736 | 0.2926 | 23.898 | 23.828 |
+| Coprime rotation | 16,777,212 | 16,777,212 | 33,554,424 | 0.2233 | 0.108 | 0.065 |
+| Disjoint copy | 33,554,432 | 16,777,216 | 50,331,648 | 0.2305 | 0.212 | 0.161 |
+| Equal swap | 134,217,728 | 134,217,728 | 268,435,456 | 0.2298 | 0.707 | 0.670 |
+| Fibonacci swap | 96,631,268 | 96,631,268 | 193,262,536 | 0.2919 | 0.526 | 0.479 |
+| Gaps 64 | 148,443,804 | 146,407,780 | 294,851,584 | 0.2936 | 0.796 | 0.740 |
+| Left shift 1048576 B | 68,157,440 | 67,108,864 | 135,266,304 | 0.2706 | 0.384 | 0.340 |
+| Left shift 256 B | 67,109,120 | 67,108,864 | 134,217,984 | 0.2275 | 0.371 | 0.330 |
+| Left shift 4096 B | 67,112,960 | 67,108,864 | 134,221,824 | 0.2305 | 0.377 | 0.333 |
+| Near-equal swap | 134,217,732 | 134,217,732 | 268,435,464 | 0.2328 | 0.710 | 0.672 |
+| Random 1024 | 2,220,906,456 | 2,220,906,456 | 4,441,812,912 | 0.2878 | 11.462 | 11.393 |
+| Random 16 | 36,833,928 | 36,833,928 | 73,667,856 | 0.2774 | 0.222 | 0.182 |
+| Random 256 | 545,462,628 | 545,462,628 | 1,090,925,256 | 0.2877 | 2.759 | 2.711 |
+| Random 64 | 126,967,976 | 126,967,976 | 253,935,952 | 0.2912 | 0.681 | 0.634 |
+| Random 64 seed 20261226 | 5,814,388 | 5,814,388 | 11,628,776 | 0.2172 | 0.070 | 0.023 |
+| Random 64 seed 20261227 | 5,650,576 | 5,650,576 | 11,301,152 | 0.2152 | 0.069 | 0.023 |
+| Random 64 seed 512 | 5,617,308 | 5,617,308 | 11,234,616 | 0.2187 | 0.069 | 0.022 |
+| Right shift 1048576 B | 68,157,440 | 67,108,864 | 135,266,304 | 0.2707 | 0.389 | 0.343 |
+| Right shift 256 B | 67,109,120 | 67,108,864 | 134,217,984 | 0.2338 | 0.377 | 0.332 |
+| Right shift 4096 B | 67,112,960 | 67,108,864 | 134,221,824 | 0.2281 | 0.390 | 0.333 |
+| Single cycle | 16,777,216 | 16,777,216 | 33,554,432 | 0.2275 | 0.104 | 0.065 |
+| Skew swap | 67,108,868 | 67,108,868 | 134,217,736 | 0.2299 | 0.371 | 0.332 |
+| Three blocks | 123,033,016 | 123,033,016 | 246,066,032 | 0.2910 | 0.657 | 0.610 |
 
 <!-- copy:end -->
 
 ### When Auto finishes before Copy
 
-Auto had a lower median Exec time than Copy on 21 of 29 layouts in this RTX run.
+Auto had a lower median Exec time than Copy on 11 of 29 layouts in this RTX run, down from 21 with unsplit copies.
 
 - **Nine layouts moved fewer bytes than Copy.** These were the three captures, Disjoint copy and five shifts. Capture-254 moved 4,023,140,352 of 4,700,110,720 bytes. Of the 676,970,368 bytes outside the sources, 237,440,896 were gaps covered by neither sources nor destinations. The rest were destination-only bytes. For Right shift 256 B the difference in volume was just 256 B, too small to explain the timing difference on its own.
-- **Twelve layouts moved every byte.** Eleven had a buffer length that was not divisible by 16. The sweep below shows that a single copy can be unusually slow at those lengths. Auto splits the work differently and can use compute shaders. The remaining case, Single cycle, had a 16 MiB buffer and took 0.090 ms versus 0.105 ms for Copy. The measurements do not isolate the cause of that difference.
+- **Two layouts moved every byte.** Single cycle took 0.093 ms versus 0.104 ms for Copy. Skew swap took 0.303 ms versus 0.371 ms. The three-trial comparison alone gives limited evidence for small differences.
 
-The comparison uses logical relocation volume. Auto can also write temporary data to scratch. Three timed trials per method give limited evidence for small differences.
-
-### Why Skew swap has a slow Copy time
+### Skew swap with a separate tail
 
 Skew swap exchanges adjacent blocks of 64 MiB and 4 B. The last word moves to the front and every other word shifts right by 4 B. There are no gaps. Auto writes all 67,108,868 bytes to the backing buffer and 1,048,324 bytes to external scratch.
+
+In a separate 15-trial check (`--suite auto-full --layout 'Skew swap' --rounds 15`), Auto used four copy commands and two compute dispatches. Copy wrote to a separate buffer with one command containing two regions. Times below are in ms.
+
+| Method | Median Exec | Exec range | Median GPU | GPU range |
+| --- | --- | --- | --- | --- |
+| Auto | 0.322 | 0.316–0.330 | 0.264 | 0.262–0.265 |
+| Copy | 0.373 | 0.366–0.377 | 0.335 | 0.330–0.337 |
+| Full | 1.458 | 1.455–1.477 | 1.419 | 1.416–1.436 |
+
+The advantage persists in device timestamps. The in-place shift and the separate-buffer transfer have different access patterns. These timings do not isolate the hardware mechanism responsible for the difference.
 
 ### Splitting the copy tail
 
 On the RTX 5060 Ti (NVIDIA 595.112.07), we held both offsets at 128 B and varied the total length. For each length we compared one region with two ways of separating the final 4, 8 or 12 bytes from a multiple-of-16 prefix. **Regions** submits both regions in one `vkCmdCopyBuffer`. **Commands** records two calls in the same submission. Neither needs a barrier between the disjoint pieces. Both keep a single region when the length is divisible by 16.
 
-| Bytes beyond 64 MiB | Copy Exec (ms) | Regions Exec (ms) | Commands Exec (ms) |
+| Bytes beyond 64 MiB | Unsplit Exec (ms) | Regions Exec (ms) | Commands Exec (ms) |
 | --- | --- | --- | --- |
-| 0 | 0.370 | 0.370 | 0.372 |
-| 4 | 1.087 | 0.371 | 0.372 |
-| 8 | 0.586 | 0.370 | 0.370 |
-| 12 | 1.089 | 0.372 | 0.371 |
-| 16 | 0.371 | 0.371 | 0.370 |
+| 0 | 0.369 | 0.370 | 0.370 |
+| 4 | 1.088 | 0.371 | 0.374 |
+| 8 | 0.586 | 0.370 | 0.373 |
+| 12 | 1.093 | 0.371 | 0.368 |
+| 16 | 0.369 | 0.370 | 0.373 |
 
-Each cell is the median of nine timed trials after one warm-up, rotating the order. The benchmark verifies all bytes after each copy. At +4 B the GPU timestamps also fell from 1.050 ms to 0.335 ms with Regions. Separating the tail recovered the aligned throughput without increasing the command count. This is consistent with the driver choosing a transfer width per region based on length, though the measurements cannot establish the actual instruction widths.
+Each cell is the median of nine timed trials after one warm-up, rotating the order. The benchmark verifies all bytes after each copy. At +4 B the GPU timestamps also fell from 1.051 ms to 0.333 ms with Regions. Separating the tail recovered the aligned throughput without increasing the command count. This is consistent with the driver choosing a transfer width per region based on length, though the measurements cannot establish the actual instruction widths.
 
-The main comparison retains the original Copy and Full encodings. This separate sweep uses a shift fixture only to set the buffer size. The three copy profiles ignore the shift itself.
+The main comparison uses **Regions** for every native buffer transfer in Auto, Copy and both phases of Full. The unsplit control is available as `copy-keep`. This separate sweep uses a shift fixture only to set the buffer size. The three copy profiles ignore the shift itself.
 
 ```sh
 python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 \

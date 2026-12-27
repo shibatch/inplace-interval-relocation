@@ -139,7 +139,7 @@ Reverse waves have no separate wave-count limit. Exploration allows up to 1,048,
 - Snapshot freezes starts in the low part of scratch. Reuse introduces grant-relative checkpoints for closed layouts and can write provisional values to the backing. Repeat blocking widens a proved contiguous dependency chain, using scratch that is free at all sites of the shared code. Scratch lifetimes end after the last read.
 - An overlapping Move uses residue chains in the direction that preserves unread data. With enough scratch and write credit, a separate first dispatch saves tile boundaries and the next dispatch processes the tiles in parallel.
 - The compiler bounds speculative records, program visits and logical transfers. Its separate 16,384-command limit accounts for ordered chain dispatches and the two phases of a staged Move. The driver-specific grouping of independent copy regions can further reduce the recorded count. The scheduler checks a conservative upper bound for each candidate. It does not compare actual command counts between routes. A rejected ordered program falls back to the complete cursor. The recorder verifies the chosen traffic and command bound.
-- The recorder includes the PR's Intel Mesa copy-region split. Other drivers can group independent same-buffer-pair copies. Chain dispatches keep a bounded list of addresses in push constants and preserve dependencies at both ends.
+- Every native buffer transfer in Auto, Full and Copy uses the same length rule. For a transfer longer than 16 B with a 4, 8 or 12 B remainder, the recorder submits a multiple-of-16 prefix and the remainder as separate regions in the same `vkCmdCopyBuffer`. It applies the rule independently to every transfer in a group, including Full's write-back. The Intel Mesa workaround may subdivide the prefix further. The split changes `copy_regions` while preserving command counts, barriers, logical transfers and WA. Compute dispatches use their own vectorization rules. Chain dispatches keep a bounded list of addresses in push constants and preserve dependencies at both ends.
 
 The measurements compare the sample's cursor, automatic route and full-buffer snapshot. Full uses separate scratch large enough to copy all backings within the declared slice extents. The specialized Rotate route is limited to adjacent two-block exchanges. Forced Snapshot, Reuse and Wave profiles can select the cursor when their eligibility conditions fail. Read the recorded route and reason to distinguish those runs.
 
@@ -203,6 +203,8 @@ python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 \
   --archive interval_relocation_reproduction.zip --suite auto-full --rounds 3 --output results/auto-full
 python3 vulkan/report.py results
 ```
+
+The [copy-tail experiment](../VULKAN_BENCHMARKS.md#splitting-the-copy-tail) compares the default `copy` profile (`CopyTail::regions`) with `copy-keep` (`CopyTail::keep`) and `copy-commands` (`CopyTail::commands`). The latter two are experimental controls for `record_copy` only.
 
 ### Measure cooperative execution
 

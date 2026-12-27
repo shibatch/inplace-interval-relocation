@@ -76,7 +76,7 @@ Profile profile(std::string_view text) {
     p.options.mode = Mode::reuse;
   else if (p.name == "waves")
     p.options.mode = Mode::waves;
-  else if (p.name == "copy" || p.name == "copy-regions" || p.name == "copy-commands")
+  else if (p.name == "copy" || p.name == "copy-keep" || p.name == "copy-commands")
     p.copy = true;
   else if (p.name == "full")
     p.full = true;
@@ -180,8 +180,8 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto external = profile.shared ? 0 : capacity;
         Scratch scratch(gpu, external);
         fixture.restore();
-        const auto tail = profile.name == "copy-regions" ? CopyTail::regions :
-                          profile.name == "copy-commands" ? CopyTail::commands : CopyTail::keep;
+        const auto tail = profile.name == "copy-keep" ? CopyTail::keep :
+                          profile.name == "copy-commands" ? CopyTail::commands : CopyTail::regions;
         const auto start = Clock::now();
         const auto plan = snapshot || profile.rotate ? CompressedRelocation{} :
                          gpu.plan(moves, fixture.backings());

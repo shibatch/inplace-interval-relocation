@@ -87,7 +87,7 @@ def experiment(cases, suite):
     if suite == 'copy-tail':
         for extra in range(0, 17, 4):
             yield f'64 MiB + {extra} B', [(0, 0, 0, 4, 64 * MIB + extra - 4)], [
-                profile(mode) for mode in ('copy', 'copy-regions', 'copy-commands')]
+                profile(mode) for mode in ('copy-keep', 'copy', 'copy-commands')]
     elif suite == 'selection':
         for name, moves in cases.items():
             yield name, moves, [profile('auto'), profile('standard')]
@@ -166,7 +166,7 @@ def verify_trials(rows, profiles, rounds):
     expected = {tuple(p.split(':')) for p in profiles}
 
     def condition(profile, grant, wa):
-        return (profile,) if profile in ('full', 'copy', 'copy-regions', 'copy-commands') else (profile, grant, wa)
+        return (profile,) if profile in ('full', 'copy-keep', 'copy', 'copy-commands') else (profile, grant, wa)
 
     grouped = {condition(*p): [] for p in expected}
     for row in rows:

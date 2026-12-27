@@ -121,7 +121,7 @@ public:
   Batch record_cooperative(const CompressedRelocation &, const CompressedRelocationPartition &,
                            std::span<const Slice> backings, Slice scratch = {},
                            CooperativeOptions options = {});
-  Batch record_copy(std::span<const Slice>, Slice destination, CopyTail tail = CopyTail::keep);
+  Batch record_copy(std::span<const Slice>, Slice destination, CopyTail tail = CopyTail::regions);
   Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);
   Batch record_rotation(std::span<const Move>, std::span<const Slice>, Slice scratch);
   // Submits and waits for completion. If supported, returns GPU milliseconds.

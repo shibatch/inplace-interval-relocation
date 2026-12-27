@@ -115,7 +115,7 @@ public:
 
 // Preserve the Mesa ANV linear-surface workaround from PR #512. Only
 // device-driver detection selects this alternative region encoding.
-void copy_regions(vk::BufferCopy copy, bool split, std::vector<vk::BufferCopy> &regions) {
+void driver_regions(vk::BufferCopy copy, bool split, std::vector<vk::BufferCopy> &regions) {
   constexpr vk::DeviceSize dimension = 16384, alignment = 64 * 1024, max_element = 16;
   const auto element = vk::DeviceSize{1} << std::countr_zero(copy.srcOffset | copy.dstOffset | max_element);
   const auto maximum = dimension * std::min(alignment, dimension * element);
@@ -129,6 +129,19 @@ void copy_regions(vk::BufferCopy copy, bool split, std::vector<vk::BufferCopy> &
     regions.emplace_back(copy.srcOffset + pos, copy.dstOffset + pos, bytes);
     pos += bytes;
   }
+}
+
+// Preserve a multiple-of-16 length for the bulk of each logical transfer,
+// including transfers batched into one command. ANV may subdivide the bulk.
+bool copy_regions(vk::BufferCopy copy, bool anv, CopyTail tail, std::vector<vk::BufferCopy> &regions) {
+  const auto remainder = copy.size % 16;
+  const bool split = tail != CopyTail::keep && remainder && copy.size > remainder;
+  if (split)
+    copy.size -= remainder;
+  driver_regions(copy, anv, regions);
+  if (split)
+    regions.emplace_back(copy.srcOffset + copy.size, copy.dstOffset + copy.size, remainder);
+  return split;
 }
 
 Slice part(Slice backing, Index start, Index length) {
@@ -220,7 +233,7 @@ public:
   }
 
   void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {},
-              CopyTail tail = CopyTail::keep) {
+              CopyTail tail = CopyTail::regions) {
     std::vector<vk::BufferCopy> regions;
     for (std::size_t i = 0; i < ops.size();) {
       const auto &op = ops[i++];
@@ -250,28 +263,21 @@ public:
         }
       } else {
         regions.clear();
-        copy_regions(op.region, owner_.split_driver_, regions);
-        while (!owner_.split_driver_ && i < ops.size() && !ops[i].barrier && !ops[i].move &&
-               !ops[i].chain && ops[i].source == op.source && ops[i].destination == op.destination)
-          regions.push_back(ops[i++].region);
-        // Only the copy baseline requests this experiment. The two pieces
-        // are disjoint, so separate commands need no intervening barrier.
-        if (tail != CopyTail::keep && regions.size() == 1) {
-          auto &region = regions.front();
-          const auto bytes = region.size % 16;
-          if (bytes && region.size > bytes) {
-            region.size -= bytes;
-            const vk::BufferCopy last(region.srcOffset + region.size, region.dstOffset + region.size, bytes);
-            if (tail == CopyTail::commands) {
-              begin_movement();
-              cmd_.copyBuffer(op.source, op.destination, regions);
-              ++batch_.counts_.copy_commands;
-              ++batch_.counts_.copy_regions;
-              regions.clear();
-            }
-            regions.push_back(last);
-          }
+        const bool split = copy_regions(op.region, owner_.split_driver_, tail, regions);
+        if (tail == CopyTail::commands && split) {
+          // Experimental control for the copy-tail suite only.
+          const auto last = regions.back();
+          regions.pop_back();
+          begin_movement();
+          cmd_.copyBuffer(op.source, op.destination, regions);
+          ++batch_.counts_.copy_commands;
+          batch_.counts_.copy_regions += regions.size();
+          regions.assign(1, last);
         }
+        while (!owner_.split_driver_ && tail != CopyTail::commands && i < ops.size() &&
+               !ops[i].barrier && !ops[i].move && !ops[i].chain &&
+               ops[i].source == op.source && ops[i].destination == op.destination)
+          copy_regions(ops[i++].region, false, tail, regions);
         begin_movement();
         cmd_.copyBuffer(op.source, op.destination, regions);
         ++batch_.counts_.copy_commands;
@@ -605,7 +611,7 @@ Batch Device::record_copy(std::span<const Slice> backings, Slice destination, Co
 
 Batch Device::record_full(std::span<const Move> requested, std::span<const Slice> backings,
                           Slice scratch) {
-  return record_snapshot(requested, backings, scratch, false, CopyTail::keep);
+  return record_snapshot(requested, backings, scratch, false, CopyTail::regions);
 }
 
 Batch Device::record_snapshot(std::span<const Move> requested, std::span<const Slice> backings,
