@@ -1,6 +1,6 @@
 # In-place interval relocation on Vulkan
 
-The Vulkan sample is a standalone port of the relocation planner, schedule compiler, command lowering, and compute shaders from Vulformer [PR #512](https://github.com/shibatch/vulformer/pull/512), commit `aaffc9e1b71806e761d16e8784903509c3e5deed`. The sources are available here under the repository's [Boost Software License 1.0](../LICENSE.txt). The port uses its own Vulkan device, memory, queue, and fence owners. There is no KV allocator or inference runtime in the sample.
+The Vulkan sample is a standalone port of the relocation planner, schedule compiler, command lowering, and compute shaders from Vulformer. The port uses its own Vulkan device, memory, queue, and fence owners. There is no KV allocator or inference runtime in the sample.
 
 ## Build and run
 
