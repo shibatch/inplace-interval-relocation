@@ -67,6 +67,23 @@ In a separate 15-trial check (`--suite auto-full --layout 'Skew swap' --rounds 1
 
 The advantage persists in device timestamps. The in-place shift and the separate-buffer transfer have different access patterns. These timings do not isolate the hardware mechanism responsible for the difference.
 
+### Effect of upload order
+
+A separate RTX 5060 Ti experiment changed only the order of two uploads before each timed trial. We restored the input and uploaded an unrelated 128 MiB buffer using the same staging path. **Input last** uploads the unrelated buffer first. **Input first** uploads it after restoring the input. Neither upload is timed. We alternated orders over 32 trials per method after a warm-up, rotating the three methods and verifying the output after each execution. Each cell is a median in ms over 16 trials.
+
+| Layout | Method | Exec, input last | Exec, input first | GPU, input last | GPU, input first |
+| --- | --- | --- | --- | --- | --- |
+| Right shift 16 B | Auto | 0.266 | 0.371 | 0.229 | 0.332 |
+| Right shift 16 B | Copy | 0.370 | 0.370 | 0.333 | 0.332 |
+| Right shift 16 B | Full | 0.702 | 0.704 | 0.664 | 0.667 |
+| Skew swap | Auto | 0.302 | 0.399 | 0.264 | 0.361 |
+| Skew swap | Copy | 0.373 | 0.371 | 0.334 | 0.333 |
+| Skew swap | Full | 1.460 | 1.461 | 1.422 | 1.420 |
+
+The right shift moves 64 MiB within one buffer by 16 B. Copy snapshots the full 64 MiB + 16 B extent. As a separate alignment check, copying exactly 64 MiB between distinct buffers took 0.364 ms with matching offsets and 0.367 ms with the destination advanced by 16 B.
+
+Changing upload order removed Auto's advantage on the shift and reversed it on Skew swap. The GPU timestamps show the same effect. This is consistent with Auto benefiting from recently uploaded data in cache. The extra upload does not guarantee a cache flush, and we did not measure hardware cache counters.
+
 ### Splitting the copy tail
 
 On the RTX 5060 Ti (NVIDIA 595.112.07), we held both offsets at 128 B and varied the total length. For each length we compared one region with two ways of separating the final 4, 8 or 12 bytes from a multiple-of-16 prefix. **Regions** submits both regions in one `vkCmdCopyBuffer`. **Commands** records two calls in the same submission. Neither needs a barrier between the disjoint pieces. Both keep a single region when the length is divisible by 16.
