@@ -232,6 +232,8 @@ def rtx_comparison(trials, devices):
     cases = {}
     routes = {}
     traffic = {}
+    auto_counts = {}
+    auto_writes = {}
     for row in trials:
         if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full', 'copy'):
             continue
@@ -246,12 +248,14 @@ def rtx_comparison(trials, devices):
             method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
                 row['route'], row['route'].capitalize())
             routes[key] = method + (' + Bands' if row.get('recorder') == 'bands' else '')
+            auto_writes[key] = int(row['managed_bytes']), int(row['scratch_writes'])
+            auto_counts[key] = (row['copy_commands'], row['dispatches'], row['total_wa'])
         if row['profile'] == 'copy':
             traffic[key] = int(row['scratch_writes']), int(row['moved_bytes'])
         profiles = cases.setdefault(key, {})
         profiles.setdefault(row['profile'], []).append((plan, execute, row['gpu_ms']))
 
-    lines, copies = [], []
+    lines, copies, ranges, writes = [], [], [], []
     for key, profiles in sorted(cases.items()):
         if len(profiles) != 3:
             continue
@@ -267,17 +271,41 @@ def rtx_comparison(trials, devices):
         copy = profiles['copy']
         record = statistics.median(sample[0] for sample in copy)
         execute = statistics.median(sample[1] for sample in copy)
-        gpu = [float(sample[2]) for sample in copy if sample[2]]
+
+        def gpu_median(mode):
+            values = [float(sample[2]) for sample in profiles[mode] if sample[2]]
+            return f'{statistics.median(values):.3f}' if values else '—'
+
+        def exec_range(mode):
+            values = [sample[1] for sample in profiles[mode]]
+            return f'{min(values):.3f}–{max(values):.3f}'
+
         size, moved = traffic[key]
-        lines.append((key[1], routes[key], *times, f'{execute:,.3f}'))
+        managed, scratch = auto_writes[key]
+        written = managed + scratch
+        auto_exec = statistics.median(sample[1] for sample in profiles['auto'])
+        lines.append((key[1], routes[key], *times, f'{execute:,.3f}',
+                      f'{written / 1e9:.3f} / {size / 1e9:.3f}'))
+        writes.append((key[1], f'{managed:,}', f'{scratch:,}', f'{written:,}', f'{size:,}',
+                       f'{written / 1e6 / auto_exec:.1f}', f'{size / 1e6 / execute:.1f}'))
         copies.append((key[1], f'{size:,}', f'{moved:,}', f'{size + moved:,}',
                        f'{record:.4f}', f'{execute:.3f}',
-                       f'{statistics.median(gpu):.3f}' if gpu else '—'))
+                       gpu_median('copy')))
+        ranges.append((key[1], exec_range('auto'), exec_range('copy'), gpu_median('auto'),
+                       gpu_median('full'), gpu_median('copy'), *auto_counts[key]))
     if lines:
-        return (table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec', 'Full Exec',
-                       'Copy Exec'), lines),
-                table(('Layout', 'Copy bytes', 'Moved bytes', 'Full bytes', 'Copy Plan',
-                       'Copy Exec', 'Copy GPU'), copies))
+        summary = table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec',
+                         'Full Exec', 'Copy Exec', 'GB written (Auto / Copy)'), lines)
+        sizes = table(('Layout', 'Copy bytes', 'Moved bytes', 'Full bytes', 'Copy Plan',
+                       'Copy Exec', 'Copy GPU'), copies)
+        spread = table(('Layout', 'Auto Exec range', 'Copy Exec range', 'Auto GPU', 'Full GPU',
+                        'Copy GPU', 'Auto copies', 'Auto dispatches', 'Auto WA'), ranges)
+        volume = table(('Layout', 'Auto backing B', 'Auto scratch B', 'Auto total B',
+                        'Copy total B', 'Auto GB/s', 'Copy GB/s'), writes)
+        return summary, '\n\n'.join((
+            sizes,
+            details('Logical writes (bytes) and logical write rates (GB/s)', volume),
+            details('Exec ranges and median GPU times (ms), Auto command counts and WA', spread)))
 
 
 def hybrid_results(folder, extended=False):
@@ -459,14 +487,26 @@ def main():
     shared = args.results / 'shared'
     if (shared / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'shared', shared_results(shared))
-    paired = args.results / 'auto-full'
+    paired = args.results / 'large'
     if (paired / 'trials.csv').is_file():
         names = dict(line.split('\t', 1) for line in
                      json.loads((paired / 'environment.json').read_text())['devices'])
         devices = {dev: ('RTX 5060 Ti' if 'RTX 5060 Ti' in name else name, name)
                    for dev, name in names.items()}
-        comparison = rtx_comparison(read_csv(paired / 'trials.csv'), devices)
+        trials = read_csv(paired / 'trials.csv')
+        comparison = rtx_comparison(trials, devices)
         if comparison:
+            # A run with --layout or without the capture archive must not
+            # silently replace the full README comparison with a subset.
+            samples = [r for r in trials if devices[r['device']][0] == 'RTX 5060 Ti']
+            keys = {(r['case'], r['profile'], r['trial']) for r in samples}
+            layouts = {r['case'] for r in samples}
+            expected = {(name, method, str(t)) for name in layouts
+                        for method in ('auto', 'full', 'copy') for t in range(4)}
+            if (len(layouts) != 29 or keys != expected or len(samples) != len(keys)
+                    or any(r['status'] != 'ok' or abs(int(r['moved_bytes']) - 4_000_000_000) > 2048
+                           for r in samples)):
+                raise ValueError('README requires all 29 large layouts with three timed trials')
             update(ROOT / 'README.md', 'vulkan', comparison[0])
             update(ROOT / 'VULKAN_BENCHMARKS.md', 'copy', comparison[1])
     if not (args.results / 'main' / 'summary.csv').is_file():

@@ -1,5 +1,6 @@
 // Vulkan lowering adapted from Vulformer PR #512 (Boost Software License 1.0).
 #include "device.hpp"
+#include "copy_regions.hpp"
 #include "cooperative.hpp"
 #include <cstring>
 #include "checked.hpp"
@@ -113,24 +114,6 @@ public:
   }
 };
 
-// Preserve the Mesa ANV linear-surface workaround from PR #512. Only
-// device-driver detection selects this alternative region encoding.
-void copy_regions(vk::BufferCopy copy, bool split, std::vector<vk::BufferCopy> &regions) {
-  constexpr vk::DeviceSize dimension = 16384, alignment = 64 * 1024, max_element = 16;
-  const auto element = vk::DeviceSize{1} << std::countr_zero(copy.srcOffset | copy.dstOffset | max_element);
-  const auto maximum = dimension * std::min(alignment, dimension * element);
-  const auto bulk = copy.size - copy.size % alignment;
-  if (!split || !bulk || (bulk == copy.size && copy.size <= maximum)) {
-    regions.push_back(copy);
-    return;
-  }
-  for (vk::DeviceSize pos = 0; pos < copy.size;) {
-    const auto bytes = pos < bulk ? std::min(maximum, bulk - pos) : copy.size - pos;
-    regions.emplace_back(copy.srcOffset + pos, copy.dstOffset + pos, bytes);
-    pos += bytes;
-  }
-}
-
 Slice part(Slice backing, Index start, Index length) {
   if (!backing.buffer || !length || (start | length) % 4 ||
       start > backing.size || length > backing.size - start)
@@ -219,7 +202,8 @@ public:
     return Device::Shader::move4;
   }
 
-  void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {}) {
+  void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {},
+              CopyTail tail = CopyTail::regions) {
     std::vector<vk::BufferCopy> regions;
     for (std::size_t i = 0; i < ops.size();) {
       const auto &op = ops[i++];
@@ -249,10 +233,21 @@ public:
         }
       } else {
         regions.clear();
-        copy_regions(op.region, owner_.split_driver_, regions);
-        while (!owner_.split_driver_ && i < ops.size() && !ops[i].barrier && !ops[i].move &&
-               !ops[i].chain && ops[i].source == op.source && ops[i].destination == op.destination)
-          regions.push_back(ops[i++].region);
+        const bool split = detail::copy_regions(op.region, owner_.split_driver_, tail, regions);
+        if (tail == CopyTail::commands && split) {
+          // Experimental control for the copy-tail suite only.
+          const auto last = regions.back();
+          regions.pop_back();
+          begin_movement();
+          cmd_.copyBuffer(op.source, op.destination, regions);
+          ++batch_.counts_.copy_commands;
+          batch_.counts_.copy_regions += regions.size();
+          regions.assign(1, last);
+        }
+        while (!owner_.split_driver_ && tail != CopyTail::commands && i < ops.size() &&
+               !ops[i].barrier && !ops[i].move && !ops[i].chain &&
+               ops[i].source == op.source && ops[i].destination == op.destination)
+          detail::copy_regions(ops[i++].region, false, tail, regions);
         begin_movement();
         cmd_.copyBuffer(op.source, op.destination, regions);
         ++batch_.counts_.copy_commands;
@@ -580,17 +575,17 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
   return batch;
 }
 
-Batch Device::record_copy(std::span<const Slice> backings, Slice destination) {
-  return record_snapshot({}, backings, destination, true);
+Batch Device::record_copy(std::span<const Slice> backings, Slice destination, CopyTail tail) {
+  return record_snapshot({}, backings, destination, true, tail);
 }
 
 Batch Device::record_full(std::span<const Move> requested, std::span<const Slice> backings,
                           Slice scratch) {
-  return record_snapshot(requested, backings, scratch, false);
+  return record_snapshot(requested, backings, scratch, false, CopyTail::regions);
 }
 
 Batch Device::record_snapshot(std::span<const Move> requested, std::span<const Slice> backings,
-                              Slice scratch, bool copy_only) {
+                              Slice scratch, bool copy_only, CopyTail tail) {
   validate_backings(backings, scratch);
   for (const auto &move : requested)
     check_move_extents(move, backings);
@@ -620,7 +615,7 @@ Batch Device::record_snapshot(std::span<const Move> requested, std::span<const S
     }
     counts.logical_transfers = ops.size();
     Encoder encoder(*this, batch, false);
-    encoder.copies(ops);
+    encoder.copies(ops, {}, tail);
     encoder.finish();
   }
   end_submission(batch);

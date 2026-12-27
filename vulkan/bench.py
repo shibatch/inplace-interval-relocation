@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -77,6 +78,71 @@ def inputs(archive):
     return cases
 
 
+def large_layout(name, moves):
+    """Scale moved bytes, retaining block order, backing IDs and relative gaps."""
+    target = 4_000_000_000
+    if name == 'Disjoint copy' or ' shift ' in name:
+        return [(*moves[0][:4], target)]
+    if name in ('Equal swap', 'Skew swap', 'Near-equal swap', 'Single cycle'):
+        # An even number of words cannot be split into halves one word apart.
+        left, right = {
+            'Equal swap': (target // 2, target // 2),
+            'Skew swap': (target - 4, 4),
+            'Single cycle': (target - 4, 4),
+            'Near-equal swap': (target // 2 + 4, target // 2),
+        }[name]
+        return [(0, 0, 0, right, left), (0, left, 0, 0, right)]
+
+    capture = name.startswith('Capture-')
+    unit = 4096 if name.startswith('Aligned') else 16 if capture else 4
+    if capture and any(m[-1] % unit for m in moves):
+        raise ValueError(f'Expected whole 16-byte capture lengths in {name}')
+    total = sum(m[-1] for m in moves)
+    units = (target + unit // 2) // unit
+
+    def scaled(n):
+        return (n * units + total // 2) // total
+
+    # Round cumulative lengths so both permutations have the same total.
+    widths, end = [], 0
+    for *_, size in moves:
+        widths.append(scaled(end + size) - scaled(end))
+        end += size
+    if name in ('Coprime rotation', 'Fibonacci swap'):
+        # Keep the rotation a single cycle after rounding.
+        while math.gcd(*widths) != 1:
+            widths[0] += 1
+            widths[1] -= 1
+
+    def offsets(side):
+        result = [0] * len(moves)
+        ends = {}
+        for i in sorted(range(len(moves)), key=lambda i: moves[i][side:side + 2]):
+            backing, start = moves[i][side:side + 2]
+            old, new = ends.get(backing, (0, 0))
+            if start < old:
+                raise ValueError(f'Overlapping input intervals in {name}')
+            gap = start - old
+            if capture:
+                # Preserve each original start modulo 16. Otherwise packing
+                # the backings can misalign the entire next snapshot region.
+                residue = gap % unit
+                blocks = max(0, (gap * units - residue * total // unit + total // 2) // total)
+                gap_bytes = blocks * unit + residue
+            else:
+                gap_bytes = scaled(gap) * unit
+            result[i] = new + gap_bytes
+            ends[backing] = start + moves[i][-1], result[i] + widths[i] * unit
+        return result
+
+    source, destination = offsets(0), offsets(2)
+    result = [(a, source[i], b, destination[i], widths[i] * unit)
+              for i, (a, _, b, _, _) in enumerate(moves)]
+    if any(n <= 0 or (a, s) == (b, d) for a, s, b, d, n in result):
+        raise ValueError(f'Scaling collapsed a move in {name}')
+    return result
+
+
 def profile(mode, scratch=MIB, wa=2000):
     return f'{mode}:{scratch}:{wa}'
 
@@ -84,9 +150,16 @@ def profile(mode, scratch=MIB, wa=2000):
 def experiment(cases, suite):
     swaps = ('Equal swap', 'Skew swap', 'Near-equal swap', 'Fibonacci swap',
              'Coprime rotation', 'Single cycle')
-    if suite == 'selection':
+    if suite == 'copy-tail':
+        for extra in range(0, 17, 4):
+            yield f'64 MiB + {extra} B', [(0, 0, 0, 4, 64 * MIB + extra - 4)], [
+                profile(mode) for mode in ('copy-keep', 'copy', 'copy-commands')]
+    elif suite == 'selection':
         for name, moves in cases.items():
             yield name, moves, [profile('auto'), profile('standard')]
+    elif suite == 'large':
+        for name, moves in cases.items():
+            yield name, large_layout(name, moves), [profile('auto'), profile('full'), profile('copy')]
     elif suite == 'auto-full':
         for name, moves in cases.items():
             yield name, moves, [profile('auto'), profile('full'), profile('copy')]
@@ -162,7 +235,7 @@ def verify_trials(rows, profiles, rounds):
     expected = {tuple(p.split(':')) for p in profiles}
 
     def condition(profile, grant, wa):
-        return (profile,) if profile in ('full', 'copy') else (profile, grant, wa)
+        return (profile,) if profile in ('full', 'copy-keep', 'copy', 'copy-commands') else (profile, grant, wa)
 
     grouped = {condition(*p): [] for p in expected}
     for row in rows:
@@ -237,7 +310,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'selection', 'auto-full', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
+    p.add_argument('--suite', choices=('main', 'selection', 'auto-full', 'large', 'copy-tail', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')

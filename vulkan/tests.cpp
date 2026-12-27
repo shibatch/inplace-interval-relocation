@@ -1,5 +1,6 @@
 // Directed and seeded byte-oracle tests based on the relocation cases of PR #512.
 #include "fixture.hpp"
+#include "copy_regions.hpp"
 #include "compressed_relocation_program.hpp"
 
 #include <array>
@@ -259,6 +260,35 @@ void automatic_cases(Device &gpu) {
   compare(moves, at, 65536, false);
 }
 
+// Check the same region builder used by the recorder without allocating
+// multi-GiB buffers on small devices or software Vulkan implementations.
+void large_copy_regions() {
+  constexpr vk::DeviceSize limit = 2ull << 30;
+  for (bool anv : {false, true}) {
+    for (auto bytes : {limit - 4, limit, limit + 4, limit + 16, 2 * limit - 16,
+                       2 * limit, 2 * limit + 12, 3 * limit + 20}) {
+      const vk::BufferCopy copy(132, 2 * limit + 256, bytes);
+      std::vector<vk::BufferCopy> regions;
+      const bool tail = detail::copy_regions(copy, anv, CopyTail::regions, regions);
+      require(tail == (bytes % 16 != 0), "incorrect large copy tail");
+      const auto bulk = bytes - bytes % 16;
+      if (!anv)
+        require(regions.size() == (bulk + limit - 1) / limit + tail,
+                "unexpected number of large copy regions");
+      vk::DeviceSize offset = 0;
+      for (const auto &region : regions) {
+        require(region.srcOffset == copy.srcOffset + offset &&
+                    region.dstOffset == copy.dstOffset + offset &&
+                    region.size && region.size <= limit &&
+                    (offset == bulk ? region.size == bytes % 16 : region.size % 16 == 0),
+                "invalid large copy region");
+        offset += region.size;
+      }
+      require(offset == bytes, "large copy changed the transfer size");
+    }
+  }
+}
+
 void directed(Device &gpu, Coverage &seen) {
   cooperative_cases(gpu);
   automatic_cases(gpu);
@@ -441,6 +471,50 @@ void directed(Device &gpu, Coverage &seen) {
     source.verify(destination.lease());
     destination.verify(bytes);
   }
+  // Two independent copies can share one command. Both need tails,
+  // as does the first pass of Full. Exercise nonzero slice and move offsets.
+  {
+    const std::array moves{Move{{0, 0}, {0, 96}, 20}, Move{{0, 32}, {0, 128}, 28}};
+    const std::array<std::uint64_t, 1> extents{156};
+    Fixture source(gpu, moves, extents);
+    Scratch scratch(gpu, extents.front());
+    const auto plan = gpu.plan(moves, source.backings());
+    const auto waves = plan.choose_execution({.mode = Mode::waves});
+    for (int method = 0; method < 3; ++method) {
+      source.restore();
+      scratch.mark_unused(0);
+      auto batch = method == 0 ? gpu.record(plan, waves, source.backings()) :
+                   method == 1 ? gpu.record_full(moves, source.backings(), scratch.lease()) :
+                                 gpu.record_copy(source.backings(), scratch.lease());
+      const auto &counts = batch.counts();
+      const auto transfers = method == 0 ? 2u : method == 1 ? 3u : 1u;
+      require(counts.logical_transfers == transfers && counts.copy_regions == 2 * transfers &&
+                  counts.copy_commands <= transfers && counts.submissions == 1 &&
+                  counts.managed_bytes == (method == 2 ? 0u : 48u) &&
+                  counts.scratch_writes == (method == 0 ? 0u : extents.front()),
+              "unexpected default copy-tail accounting");
+      gpu.execute(batch);
+      source.verify(method == 2 ? scratch.lease() : Slice{});
+      scratch.verify(counts.peak_scratch);
+    }
+  }
+  for (std::uint64_t bytes : {4, 16, 20, 24, 28, 32}) {
+    Fixture source(gpu, {}, std::array{bytes});
+    source.restore();
+    for (auto mode : {CopyTail::keep, CopyTail::regions, CopyTail::commands}) {
+      Scratch destination(gpu, bytes);
+      destination.mark_unused(0);
+      auto raw = gpu.record_copy(source.backings(), destination.lease(), mode);
+      const bool split = mode != CopyTail::keep && bytes > 16 && bytes % 16;
+      require(raw.counts().copy_regions == (split ? 2u : 1u) &&
+                  raw.counts().copy_commands == (split && mode == CopyTail::commands ? 2u : 1u) &&
+                  raw.counts().scratch_writes == bytes && raw.counts().logical_transfers == 1,
+              "copy tail encoding mismatch");
+      gpu.execute(raw);
+      source.verify(destination.lease());
+      destination.verify(bytes);
+    }
+  }
   const auto rotation = swap(3072, 3080);
   Fixture fixture(gpu, rotation, large);
   Scratch full(gpu, large.front());
@@ -502,6 +576,7 @@ void random_cases(Device &gpu, Coverage &seen) {
 int main(int argc, char **argv) {
   try {
     Device gpu(argc > 1 ? static_cast<std::uint32_t>(std::stoul(argv[1])) : 0);
+    large_copy_regions();
     Coverage seen;
     directed(gpu, seen);
     random_cases(gpu, seen);
