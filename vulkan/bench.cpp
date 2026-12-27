@@ -39,7 +39,9 @@ Profile profile(std::string_view text) {
   p.options.write_denominator = 1000;
   if (p.options.scratch_bytes % 4 || p.options.write_numerator < 1000)
     throw std::invalid_argument("scratch must be word aligned and amplification at least 1.000");
-  if (p.name == "shared")
+  if (p.name == "hybrid")
+    p.options.mode = Mode::dag;
+  else if (p.name == "shared")
     p.shared = true;
   else if (p.name == "dag")
     p.options.mode = Mode::dag;
@@ -86,7 +88,7 @@ double ms(Clock::time_point start, Clock::time_point end) {
 
 std::string_view actual(const CompressedRelocationPartition &p) {
   if (p.shared_words)
-    return "shared";
+    return p.scratch ? "hybrid" : "shared";
   if (p.ordered())
     return p.program.stages > 1 ? "reuse" : "snapshot";
   if (!p.waves.empty())
@@ -157,6 +159,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto reduced = Clock::now();
         const auto selected = profile.full || profile.rotate ? CompressedRelocationPartition{} :
                              profile.shared ? gpu.shared_schedule(plan, capacity) :
+                             profile.name == "hybrid" ? gpu.hybrid_schedule(plan, options) :
                              plan.choose_execution(options);
         const auto scheduled = Clock::now();
         // Guard restoration is outside the timed section. The initial begin

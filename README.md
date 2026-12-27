@@ -243,6 +243,6 @@ These totals are medians from planning through fence completion. Auto and DAG ha
 
 <!-- vulkan:end -->
 
-The [shared memory DAG comparison](VULKAN_BENCHMARKS.md#shared-memory-dag) measures unit WA with zero external scratch. It varies the space reserved for boundary words from 512 B to the device limit per workgroup.
+The [hybrid DAG comparison](VULKAN_BENCHMARKS.md#hybrid-dag) combines external boundary saves between workgroups with shared memory within each workgroup. The [shared memory DAG comparison](VULKAN_BENCHMARKS.md#shared-memory-dag) measures unit WA with zero external scratch. It varies the space reserved for boundary words from 512 B to the device limit per workgroup.
 
 [Detailed results](BENCHMARKS.md) cover the paper’s schedules, write counts and scratch requirements. The [benchmark guide](bench/README.md) explains how to reproduce the measurements.

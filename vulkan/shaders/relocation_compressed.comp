@@ -225,6 +225,28 @@ void walk(uint root_id, uint64_t edges, uint64_t x, uint64_t rank,
     Word(cursor.edge.y).value = value;
 }
 
+// A zero return value marks a segment that reads its original first word.
+uint64_t locate_segment(Group group, uint64_t ordinal, uint64_t x,
+                        out uint64_t rank, out uint64_t left) {
+    uint root_id = uint(group.root);
+    Node root = args.nodes.data[root_id];
+    uint64_t k = ordinal, start = 0ul, length = root.edges, preceding_paths = 0ul;
+    bool open_path = root.virtuals != 0ul;
+    if (open_path)
+        open_run(root_id, k, start, length, preceding_paths);
+    uint64_t count = segments(length);
+    bool paid = open_path ? k != 0ul : count > 1ul;
+    uint64_t begin = k * length / count;
+    left = (k + 1ul) * length / count - begin;
+    rank = (start + begin) % root.edges;
+    uint64_t scratch_address = 0ul;
+    if (paid) {
+        scratch_address = args.scratch + 4ul * (group.scratch_begin +
+            (ordinal - preceding_paths - uint64_t(open_path)) * group.width + x);
+    }
+    return scratch_address;
+}
+
 #ifdef SHARED_DAG
 layout(constant_id = 1) const uint capacity = 128u;
 shared uint heads[capacity];
@@ -237,15 +259,14 @@ void main() {
         uint root_id = uint(group.root);
         Node root = args.nodes.data[root_id];
         uint64_t x = worker % group.width;
-        uint64_t start = 0ul, length = root.edges;
-        if (root.virtuals != 0ul) {
-            uint64_t k = worker / group.width, preceding = 0ul;
-            open_run(root_id, k, start, length, preceding);
-        }
+        uint64_t start, length;
+        uint64_t saved = locate_segment(group, worker / group.width, x, start, length);
         uint count = uint(min(length, uint64_t(capacity)));
         for (uint i = lane; i < count; i += gl_WorkGroupSize.x) {
             uint64_t rank = (start + i * length / count) % root.edges;
-            heads[i] = Word(edge_at(root_id, x, rank).x).value;
+            // Only the outer boundary can already have been overwritten by another group.
+            uint64_t source = i == 0u && saved != 0ul ? saved : edge_at(root_id, x, rank).x;
+            heads[i] = Word(source).value;
         }
         // Finish all backing reads before any lane overwrites a boundary.
         groupMemoryBarrier();
@@ -282,23 +303,12 @@ void execute_segment(uint64_t worker) {
         return;
     uint root_id = uint(group.root);
     Node root = args.nodes.data[root_id];
-    uint64_t k = ordinal, start = 0ul, length = root.edges, preceding_paths = 0ul;
-    bool open_path = root.virtuals != 0ul;
-    if (open_path)
-        open_run(root_id, k, start, length, preceding_paths);
-    uint64_t count = segments(length);
-    bool paid = open_path ? k != 0ul : count > 1ul;
-    if (args.stage_boundaries != 0u && !paid)
-        return;
-    uint64_t begin = k * length / count;
-    uint64_t left = (k + 1ul) * length / count - begin;
-    uint64_t rank = (start + begin) % root.edges;
-    uint64_t scratch_address = args.scratch;
-    if (paid) {
-        scratch_address += 4ul * (group.scratch_begin +
-            (ordinal - preceding_paths - uint64_t(open_path)) * group.width + x);
-    }
+    uint64_t rank, left;
+    uint64_t scratch_address = locate_segment(group, ordinal, x, rank, left);
+    bool paid = scratch_address != 0ul;
     if (args.stage_boundaries != 0u) {
+        if (!paid)
+            return;
         Word(scratch_address).value = Word(edge_at(root_id, x, rank).x).value;
         return;
     }

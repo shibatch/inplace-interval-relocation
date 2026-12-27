@@ -2280,6 +2280,242 @@ A larger array increases the number of segments beyond the 128 lanes available t
 
 <!-- shared:end -->
 
+## Hybrid DAG
+
+The [hybrid schedule](vulkan/README.md#hybrid-dag-comparison) first saves boundaries between workgroups in external scratch. Each group then stages its own cuts in shared memory. Each shared or hybrid workgroup has 128 lanes and up to 512 B for boundary values. The external-only DAG uses one lane per outer segment. In the hybrid columns the heading gives the **external grant for the entire operation**.
+
+The tables compare median total milliseconds from planning to fence completion. These runs use fresh measurements for both controls, one first trial and five repetitions per profile, randomized profile order and a separate process per profile. The external and hybrid profiles allow WA up to 2.000. Total WA includes external saves and excludes workgroup-local accesses. Each profile writes every managed destination once. Effective payload GB/s divides moved bytes by the median GPU timestamp interval, including both dispatches when external boundaries are needed. It counts each moved byte once. Hardware memory traffic and bandwidth utilization were not measured.
+
+Near-equal swap has one cycle. The external-only control gives 1,024 segments to eight workgroups. At 32 B the hybrid also uses eight movement workgroups, with eight outer segments and 128 inner segments each. Their timings are close on the RTX. A 512 B external grant gives 128 movement groups and 16,384 inner segments at WA 1.000003815. This brings the total down to 20.455 ms on the RTX and 27.521 ms on the Arc. The fastest measured grant for this layout was 4 KiB on the RTX and 2 KiB on the Arc.
+
+Each shift starts with 1,024 independent paths of equal length. Splitting them all once costs 4,096 B. Smaller hybrid grants select the shared-only route and have zero external writes. The expanded tables show the actual route and workgroup counts for each trial condition.
+
+<!-- hybrid:start -->
+
+### NVIDIA GeForce RTX 5060 Ti — hybrid comparison
+
+| Layout | External 4 KiB | Shared only | Hybrid 32 B | Hybrid 128 B | Hybrid 512 B | Hybrid 2048 B | Hybrid 4096 B |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | 54.820 | 266.627 | 54.892 | 25.730 | 20.455 | 20.558 | 19.458 |
+| Near-equal swap, small | 0.484 | 0.768 | 0.466 | 0.401 | 0.390 | 0.394 | 0.410 |
+| Coprime rotation | 7.839 | 43.460 | 7.820 | 2.586 | 2.167 | 2.111 | 2.010 |
+| Three blocks | 53.920 | 255.642 | 53.045 | 27.299 | 23.156 | 24.140 | 21.266 |
+| Right shift 4096 B | 7.801 | 5.280 | 5.312 | 5.365 | 5.277 | 5.292 | 5.482 |
+| Left shift 4096 B | 6.541 | 5.280 | 5.257 | 5.271 | 5.277 | 5.264 | 5.016 |
+
+<details>
+<summary>Timings (ms) and effective payload rate</summary>
+
+| Layout | Profile | Repeats | First total | Total | Total min–max | GPU | GPU min–max | GB/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | dag | 5 | 165.242 | 54.820 | 54.238–54.930 | 54.078 | 53.785–54.398 | 2.48 |
+| Near-equal swap | shared | 5 | 373.713 | 266.627 | 265.390–269.292 | 265.768 | 264.867–268.475 | 0.51 |
+| Near-equal swap | hybrid 32 B | 5 | 262.697 | 54.892 | 54.307–55.371 | 54.110 | 53.779–54.757 | 2.48 |
+| Near-equal swap | hybrid 128 B | 5 | 233.889 | 25.730 | 25.618–26.192 | 25.229 | 25.148–25.319 | 5.32 |
+| Near-equal swap | hybrid 512 B | 5 | 227.676 | 20.455 | 20.374–20.477 | 19.979 | 19.927–19.996 | 6.72 |
+| Near-equal swap | hybrid 2048 B | 5 | 228.304 | 20.558 | 20.508–20.573 | 20.075 | 20.054–20.095 | 6.69 |
+| Near-equal swap | hybrid 4096 B | 5 | 227.915 | 19.458 | 19.449–19.508 | 18.999 | 18.962–19.020 | 7.06 |
+| Near-equal swap, small | dag | 5 | 110.426 | 0.484 | 0.382–0.499 | 0.133 | 0.132–0.134 | 1.97 |
+| Near-equal swap, small | shared | 5 | 107.061 | 0.768 | 0.757–0.787 | 0.429 | 0.427–0.431 | 0.61 |
+| Near-equal swap, small | hybrid 32 B | 5 | 207.551 | 0.466 | 0.453–0.475 | 0.108 | 0.107–0.118 | 2.43 |
+| Near-equal swap, small | hybrid 128 B | 5 | 207.063 | 0.401 | 0.390–0.405 | 0.048 | 0.048–0.048 | 5.45 |
+| Near-equal swap, small | hybrid 512 B | 5 | 208.168 | 0.390 | 0.385–0.397 | 0.040 | 0.040–0.041 | 6.51 |
+| Near-equal swap, small | hybrid 2048 B | 5 | 208.408 | 0.394 | 0.389–0.410 | 0.052 | 0.052–0.053 | 5.02 |
+| Near-equal swap, small | hybrid 4096 B | 5 | 207.320 | 0.410 | 0.366–0.421 | 0.060 | 0.060–0.061 | 4.35 |
+| Coprime rotation | dag | 5 | 118.026 | 7.839 | 7.828–7.891 | 7.471 | 7.464–7.487 | 2.25 |
+| Coprime rotation | shared | 5 | 149.637 | 43.460 | 43.374–43.665 | 43.000 | 42.930–43.234 | 0.39 |
+| Coprime rotation | hybrid 32 B | 5 | 214.712 | 7.820 | 7.794–7.844 | 7.440 | 7.434–7.449 | 2.25 |
+| Coprime rotation | hybrid 128 B | 5 | 209.704 | 2.586 | 2.551–2.606 | 2.206 | 2.182–2.221 | 7.61 |
+| Coprime rotation | hybrid 512 B | 5 | 210.567 | 2.167 | 2.152–2.204 | 1.789 | 1.779–1.798 | 9.38 |
+| Coprime rotation | hybrid 2048 B | 5 | 209.589 | 2.111 | 2.089–2.150 | 1.735 | 1.720–1.737 | 9.67 |
+| Coprime rotation | hybrid 4096 B | 5 | 209.607 | 2.010 | 1.979–2.047 | 1.630 | 1.627–1.632 | 10.30 |
+| Three blocks | dag | 5 | 165.963 | 53.920 | 53.847–54.307 | 53.358 | 53.259–53.443 | 2.31 |
+| Three blocks | shared | 5 | 363.557 | 255.642 | 254.216–260.609 | 255.062 | 253.627–259.753 | 0.48 |
+| Three blocks | hybrid 32 B | 5 | 263.474 | 53.045 | 52.912–53.329 | 52.401 | 52.326–52.459 | 2.35 |
+| Three blocks | hybrid 128 B | 5 | 237.550 | 27.299 | 26.910–27.397 | 26.493 | 26.401–26.517 | 4.64 |
+| Three blocks | hybrid 512 B | 5 | 234.167 | 23.156 | 23.112–23.165 | 22.637 | 22.606–22.659 | 5.44 |
+| Three blocks | hybrid 2048 B | 5 | 233.653 | 24.140 | 24.012–24.400 | 23.616 | 23.492–23.754 | 5.21 |
+| Three blocks | hybrid 4096 B | 5 | 232.822 | 21.266 | 21.225–21.346 | 20.726 | 20.717–20.775 | 5.94 |
+| Right shift 4096 B | dag | 5 | 118.856 | 7.801 | 7.794–7.826 | 7.353 | 7.344–7.363 | 9.13 |
+| Right shift 4096 B | shared | 5 | 112.984 | 5.280 | 5.250–5.290 | 4.835 | 4.795–4.845 | 13.88 |
+| Right shift 4096 B | hybrid 32 B | 5 | 112.828 | 5.312 | 5.264–5.324 | 4.855 | 4.821–4.863 | 13.82 |
+| Right shift 4096 B | hybrid 128 B | 5 | 113.549 | 5.365 | 5.238–6.110 | 4.858 | 4.798–4.874 | 13.82 |
+| Right shift 4096 B | hybrid 512 B | 5 | 113.723 | 5.277 | 5.225–5.318 | 4.843 | 4.790–4.854 | 13.86 |
+| Right shift 4096 B | hybrid 2048 B | 5 | 113.121 | 5.292 | 5.249–5.321 | 4.842 | 4.809–4.878 | 13.86 |
+| Right shift 4096 B | hybrid 4096 B | 5 | 215.032 | 5.482 | 5.442–5.508 | 5.029 | 5.001–5.042 | 13.34 |
+| Left shift 4096 B | dag | 5 | 118.660 | 6.541 | 6.534–6.648 | 6.098 | 6.090–6.114 | 11.01 |
+| Left shift 4096 B | shared | 5 | 113.480 | 5.280 | 5.206–5.286 | 4.830 | 4.775–4.840 | 13.89 |
+| Left shift 4096 B | hybrid 32 B | 5 | 113.453 | 5.257 | 5.251–5.294 | 4.812 | 4.804–4.843 | 13.95 |
+| Left shift 4096 B | hybrid 128 B | 5 | 112.848 | 5.271 | 5.250–5.274 | 4.820 | 4.818–4.824 | 13.92 |
+| Left shift 4096 B | hybrid 512 B | 5 | 113.785 | 5.277 | 5.235–5.332 | 4.829 | 4.792–4.833 | 13.90 |
+| Left shift 4096 B | hybrid 2048 B | 5 | 113.441 | 5.264 | 5.208–5.269 | 4.806 | 4.762–4.829 | 13.96 |
+| Left shift 4096 B | hybrid 4096 B | 5 | 218.480 | 5.016 | 4.994–5.143 | 4.542 | 4.518–4.572 | 14.78 |
+
+</details>
+
+<details>
+<summary>Workgroups and writes</summary>
+
+| Layout | Profile | Route | Save WGs | Move WGs | Shared B/WG | External peak B | External writes B | WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | dag | dag | 8 | 8 | 0 | 4,096 | 4,096 | 1.000030518 |
+| Near-equal swap | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Near-equal swap | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000000238 |
+| Near-equal swap | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000000954 |
+| Near-equal swap | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000003815 |
+| Near-equal swap | hybrid 2048 B | hybrid | 4 | 512 | 512 | 2,048 | 2,048 | 1.000015259 |
+| Near-equal swap | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000030518 |
+| Near-equal swap, small | dag | dag | 8 | 8 | 0 | 4,036 | 4,036 | 1.015395883 |
+| Near-equal swap, small | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Near-equal swap, small | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000122068 |
+| Near-equal swap, small | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000488274 |
+| Near-equal swap, small | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.001953095 |
+| Near-equal swap, small | hybrid 2048 B | hybrid | 4 | 509 | 512 | 2,036 | 2,036 | 1.007766605 |
+| Near-equal swap, small | hybrid 4096 B | hybrid | 8 | 1009 | 260 | 4,036 | 4,036 | 1.015395883 |
+| Coprime rotation | dag | dag | 8 | 8 | 0 | 4,096 | 4,096 | 1.000244141 |
+| Coprime rotation | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Coprime rotation | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000001907 |
+| Coprime rotation | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000007629 |
+| Coprime rotation | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000030518 |
+| Coprime rotation | hybrid 2048 B | hybrid | 4 | 512 | 512 | 2,048 | 2,048 | 1.000122070 |
+| Coprime rotation | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000244141 |
+| Three blocks | dag | dag | 8 | 8 | 0 | 4,096 | 4,096 | 1.000033292 |
+| Three blocks | shared | shared | 0 | 2 | 512 | 0 | 0 | 1.000000000 |
+| Three blocks | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000000260 |
+| Three blocks | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000001040 |
+| Three blocks | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000004161 |
+| Three blocks | hybrid 2048 B | hybrid | 4 | 512 | 512 | 2,048 | 2,048 | 1.000016646 |
+| Three blocks | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000033292 |
+| Right shift 4096 B | dag | dag | 16 | 16 | 0 | 4,096 | 4,096 | 1.000061035 |
+| Right shift 4096 B | shared | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 32 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 128 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 512 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 2048 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 4096 B | hybrid | 16 | 2048 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Left shift 4096 B | dag | dag | 16 | 16 | 0 | 4,096 | 4,096 | 1.000061035 |
+| Left shift 4096 B | shared | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 32 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 128 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 512 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 2048 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 4096 B | hybrid | 16 | 2048 | 512 | 4,096 | 4,096 | 1.000061035 |
+
+</details>
+
+### Intel(R) Arc(tm) A770 Graphics (DG2) — hybrid comparison
+
+| Layout | External 4 KiB | Shared only | Hybrid 32 B | Hybrid 128 B | Hybrid 512 B | Hybrid 2048 B | Hybrid 4096 B |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | 174.156 | 1,423.821 | 184.924 | 53.286 | 27.521 | 24.032 | 26.458 |
+| Near-equal swap, small | 1.704 | 7.402 | 1.200 | 1.193 | 0.893 | 1.567 | 1.662 |
+| Coprime rotation | 45.289 | 372.724 | 47.459 | 15.757 | 9.793 | 2.949 | 3.475 |
+| Three blocks | 322.018 | 1,474.533 | 338.659 | 82.607 | 42.818 | 44.018 | 27.645 |
+| Right shift 4096 B | 23.405 | 6.270 | 6.315 | 6.433 | 6.204 | 6.108 | 7.966 |
+| Left shift 4096 B | 23.378 | 6.358 | 6.192 | 6.388 | 6.370 | 6.325 | 7.953 |
+
+<details>
+<summary>Timings (ms) and effective payload rate</summary>
+
+| Layout | Profile | Repeats | First total | Total | Total min–max | GPU | GPU min–max | GB/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | dag | 5 | 204.693 | 174.156 | 173.953–181.707 | 173.135 | 173.132–180.768 | 0.78 |
+| Near-equal swap | shared | 5 | 1,446.565 | 1,423.821 | 1,423.200–1,423.963 | 1,423.238 | 1,422.463–1,423.443 | 0.09 |
+| Near-equal swap | hybrid 32 B | 5 | 200.852 | 184.924 | 178.938–187.128 | 184.090 | 178.006–186.662 | 0.73 |
+| Near-equal swap | hybrid 128 B | 5 | 59.766 | 53.286 | 45.380–55.995 | 52.365 | 44.802–55.091 | 2.56 |
+| Near-equal swap | hybrid 512 B | 5 | 25.946 | 27.521 | 22.650–30.917 | 26.947 | 22.180–30.335 | 4.98 |
+| Near-equal swap | hybrid 2048 B | 5 | 22.364 | 24.032 | 20.256–26.558 | 23.463 | 19.782–25.893 | 5.72 |
+| Near-equal swap | hybrid 4096 B | 5 | 32.203 | 26.458 | 24.698–28.189 | 25.860 | 24.144–27.258 | 5.19 |
+| Near-equal swap, small | dag | 5 | 3.064 | 1.704 | 1.694–1.818 | 1.465 | 1.450–1.467 | 0.18 |
+| Near-equal swap, small | shared | 5 | 10.556 | 7.402 | 4.781–10.401 | 7.031 | 4.414–9.976 | 0.04 |
+| Near-equal swap, small | hybrid 32 B | 5 | 3.456 | 1.200 | 1.191–1.239 | 0.964 | 0.959–0.996 | 0.27 |
+| Near-equal swap, small | hybrid 128 B | 5 | 4.575 | 1.193 | 1.181–1.358 | 0.874 | 0.861–0.883 | 0.30 |
+| Near-equal swap, small | hybrid 512 B | 5 | 3.224 | 0.893 | 0.891–0.992 | 0.600 | 0.581–0.602 | 0.44 |
+| Near-equal swap, small | hybrid 2048 B | 5 | 3.720 | 1.567 | 1.453–1.573 | 1.284 | 1.195–1.316 | 0.20 |
+| Near-equal swap, small | hybrid 4096 B | 5 | 4.165 | 1.662 | 1.652–1.669 | 1.416 | 1.402–1.422 | 0.19 |
+| Coprime rotation | dag | 5 | 74.445 | 45.289 | 45.015–45.392 | 44.475 | 44.473–44.477 | 0.38 |
+| Coprime rotation | shared | 5 | 396.968 | 372.724 | 372.414–372.861 | 372.028 | 371.741–372.271 | 0.05 |
+| Coprime rotation | hybrid 32 B | 5 | 59.914 | 47.459 | 47.191–47.519 | 46.721 | 46.721–46.723 | 0.36 |
+| Coprime rotation | hybrid 128 B | 5 | 18.222 | 15.757 | 15.747–15.798 | 15.394 | 15.392–15.414 | 1.09 |
+| Coprime rotation | hybrid 512 B | 5 | 12.271 | 9.793 | 9.692–9.872 | 9.339 | 9.170–9.378 | 1.80 |
+| Coprime rotation | hybrid 2048 B | 5 | 5.446 | 2.949 | 2.905–3.004 | 2.528 | 2.507–2.564 | 6.64 |
+| Coprime rotation | hybrid 4096 B | 5 | 6.046 | 3.475 | 3.438–3.527 | 3.054 | 3.044–3.131 | 5.49 |
+| Three blocks | dag | 5 | 344.654 | 322.018 | 321.653–327.616 | 321.119 | 321.104–327.078 | 0.38 |
+| Three blocks | shared | 5 | 1,492.446 | 1,474.533 | 1,468.969–1,475.252 | 1,474.054 | 1,468.295–1,474.393 | 0.08 |
+| Three blocks | hybrid 32 B | 5 | 369.003 | 338.659 | 338.319–340.510 | 337.881 | 337.875–339.782 | 0.36 |
+| Three blocks | hybrid 128 B | 5 | 97.765 | 82.607 | 73.112–85.731 | 81.743 | 72.609–84.926 | 1.51 |
+| Three blocks | hybrid 512 B | 5 | 51.409 | 42.818 | 34.121–48.685 | 42.133 | 33.528–47.832 | 2.92 |
+| Three blocks | hybrid 2048 B | 5 | 38.752 | 44.018 | 39.363–47.187 | 43.139 | 38.807–46.312 | 2.85 |
+| Three blocks | hybrid 4096 B | 5 | 28.857 | 27.645 | 26.780–29.954 | 27.077 | 26.216–29.138 | 4.54 |
+| Right shift 4096 B | dag | 5 | 30.076 | 23.405 | 20.832–26.984 | 22.879 | 20.325–26.090 | 2.93 |
+| Right shift 4096 B | shared | 5 | 8.108 | 6.270 | 6.217–6.348 | 5.765 | 5.685–5.838 | 11.64 |
+| Right shift 4096 B | hybrid 32 B | 5 | 8.528 | 6.315 | 6.238–6.400 | 5.790 | 5.733–5.813 | 11.59 |
+| Right shift 4096 B | hybrid 128 B | 5 | 8.206 | 6.433 | 6.303–6.518 | 5.927 | 5.782–6.012 | 11.32 |
+| Right shift 4096 B | hybrid 512 B | 5 | 8.265 | 6.204 | 6.127–6.630 | 5.685 | 5.567–6.097 | 11.80 |
+| Right shift 4096 B | hybrid 2048 B | 5 | 7.593 | 6.108 | 6.096–6.456 | 5.616 | 5.560–5.918 | 11.95 |
+| Right shift 4096 B | hybrid 4096 B | 5 | 10.768 | 7.966 | 7.638–8.112 | 7.444 | 7.109–7.575 | 9.01 |
+| Left shift 4096 B | dag | 5 | 30.752 | 23.378 | 20.803–26.965 | 22.899 | 20.331–26.105 | 2.93 |
+| Left shift 4096 B | shared | 5 | 8.332 | 6.358 | 6.280–6.407 | 5.866 | 5.797–5.921 | 11.44 |
+| Left shift 4096 B | hybrid 32 B | 5 | 8.375 | 6.192 | 6.110–6.580 | 5.688 | 5.603–6.080 | 11.80 |
+| Left shift 4096 B | hybrid 128 B | 5 | 8.238 | 6.388 | 6.279–6.600 | 5.891 | 5.760–6.098 | 11.39 |
+| Left shift 4096 B | hybrid 512 B | 5 | 8.231 | 6.370 | 6.190–6.462 | 5.887 | 5.647–5.967 | 11.40 |
+| Left shift 4096 B | hybrid 2048 B | 5 | 8.384 | 6.325 | 6.316–6.439 | 5.849 | 5.764–5.914 | 11.47 |
+| Left shift 4096 B | hybrid 4096 B | 5 | 10.639 | 7.953 | 7.912–8.321 | 7.443 | 7.430–7.828 | 9.02 |
+
+</details>
+
+<details>
+<summary>Workgroups and writes</summary>
+
+| Layout | Profile | Route | Save WGs | Move WGs | Shared B/WG | External peak B | External writes B | WA |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Near-equal swap | dag | dag | 8 | 8 | 0 | 4,096 | 4,096 | 1.000030518 |
+| Near-equal swap | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Near-equal swap | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000000238 |
+| Near-equal swap | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000000954 |
+| Near-equal swap | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000003815 |
+| Near-equal swap | hybrid 2048 B | hybrid | 4 | 512 | 512 | 2,048 | 2,048 | 1.000015259 |
+| Near-equal swap | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000030518 |
+| Near-equal swap, small | dag | dag | 8 | 8 | 0 | 4,036 | 4,036 | 1.015395883 |
+| Near-equal swap, small | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Near-equal swap, small | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000122068 |
+| Near-equal swap, small | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000488274 |
+| Near-equal swap, small | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.001953095 |
+| Near-equal swap, small | hybrid 2048 B | hybrid | 4 | 509 | 512 | 2,036 | 2,036 | 1.007766605 |
+| Near-equal swap, small | hybrid 4096 B | hybrid | 8 | 1009 | 260 | 4,036 | 4,036 | 1.015395883 |
+| Coprime rotation | dag | dag | 8 | 8 | 0 | 4,096 | 4,096 | 1.000244141 |
+| Coprime rotation | shared | shared | 0 | 1 | 512 | 0 | 0 | 1.000000000 |
+| Coprime rotation | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000001907 |
+| Coprime rotation | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000007629 |
+| Coprime rotation | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000030518 |
+| Coprime rotation | hybrid 2048 B | hybrid | 4 | 512 | 512 | 2,048 | 2,048 | 1.000122070 |
+| Coprime rotation | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000244141 |
+| Three blocks | dag | dag | 8 | 8 | 0 | 4,096 | 4,096 | 1.000033292 |
+| Three blocks | shared | shared | 0 | 2 | 512 | 0 | 0 | 1.000000000 |
+| Three blocks | hybrid 32 B | hybrid | 1 | 8 | 512 | 32 | 32 | 1.000000260 |
+| Three blocks | hybrid 128 B | hybrid | 1 | 32 | 512 | 128 | 128 | 1.000001040 |
+| Three blocks | hybrid 512 B | hybrid | 1 | 128 | 512 | 512 | 512 | 1.000004161 |
+| Three blocks | hybrid 2048 B | hybrid | 4 | 512 | 512 | 2,048 | 2,048 | 1.000016646 |
+| Three blocks | hybrid 4096 B | hybrid | 8 | 1024 | 512 | 4,096 | 4,096 | 1.000033292 |
+| Right shift 4096 B | dag | dag | 16 | 16 | 0 | 4,096 | 4,096 | 1.000061035 |
+| Right shift 4096 B | shared | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 32 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 128 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 512 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 2048 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Right shift 4096 B | hybrid 4096 B | hybrid | 16 | 2048 | 512 | 4,096 | 4,096 | 1.000061035 |
+| Left shift 4096 B | dag | dag | 16 | 16 | 0 | 4,096 | 4,096 | 1.000061035 |
+| Left shift 4096 B | shared | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 32 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 128 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 512 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 2048 B | shared | 0 | 1024 | 512 | 0 | 0 | 1.000000000 |
+| Left shift 4096 B | hybrid 4096 B | hybrid | 16 | 2048 | 512 | 4,096 | 4,096 | 1.000061035 |
+
+</details>
+
+<!-- hybrid:end -->
+
 ## Comparison with Vulformer
 
 The upstream timings are fresh runs of Vulformer’s `measure_compressed_relocation` at `e9a7350ec`, the PR #512 revision with the same planner, schedule compiler, recorder and relocation shaders as the port's source commit. This binary used Clang 21.1.8 and Release `-O2 -UNDEBUG -D_GLIBCXX_ASSERTIONS`, with SPIR-V built by `glslang -V`. It receives the same move records and uses a 1 MiB grant and WA cap 2.000. Each layout starts a separate process and uses the median of three repetitions after the first sample. The original harness uses its own Vulkan runtime, backing allocation, pipeline and fence management, and an oracle reconstructed from its input pattern.

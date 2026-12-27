@@ -80,6 +80,21 @@ void trial(Device &gpu, std::span<const Move> moves, std::span<const std::uint64
           "shared DAG must use unit WA with zero external scratch");
   gpu.execute(work);
   fixture.verify();
+
+  const auto hybrid = gpu.hybrid_schedule(plan, options);
+  fixture.restore();
+  auto combined = gpu.record(plan, hybrid, fixture.backings(), scratch.lease());
+  const auto &counts_hybrid = combined.counts();
+  check_budget(counts_hybrid, plan.writes * 4, options);
+  require(counts_hybrid.managed_bytes == plan.writes * 4 &&
+              counts_hybrid.scratch_writes == hybrid.scratch * 4 &&
+              counts_hybrid.peak_scratch == hybrid.scratch * 4 &&
+              counts_hybrid.dispatches == hybrid.dag_dispatches(),
+          "hybrid DAG boundary traffic mismatch");
+  scratch.mark_unused(counts_hybrid.peak_scratch);
+  gpu.execute(combined);
+  fixture.verify();
+  scratch.verify(counts_hybrid.peak_scratch);
 }
 
 std::vector<Move> swap(std::uint64_t left, std::uint64_t right) {
@@ -126,6 +141,21 @@ void directed(Device &gpu, Coverage &seen) {
     trial(gpu, moves, large, {.mode = Mode::snapshot, .scratch_bytes = 4096}, seen);
     trial(gpu, moves, large, {.mode = Mode::reuse, .scratch_bytes = 4096}, seen);
   }
+  // One long closed cycle. Each workgroup needs exactly one external word.
+  const auto single = swap(65536, 65532);
+  Fixture cycle(gpu, single, large);
+  const auto cycle_plan = gpu.plan(single, cycle.backings());
+  for (auto grant : {32u, 512u, 4096u}) {
+    const Options options{.scratch_bytes = grant};
+    const auto partition = gpu.hybrid_schedule(cycle_plan, options);
+    require(partition.segments == grant / 4 && partition.scratch == grant / 4 &&
+                partition.shared_words == std::min<std::uint64_t>(128, partition.span),
+            "wrong hybrid cycle partition");
+    trial(gpu, single, large, options, seen);
+  }
+  const auto unit_wa = gpu.hybrid_schedule(cycle_plan, {.scratch_bytes = 512, .write_numerator = 1});
+  require(unit_wa.segments == 1 && !unit_wa.scratch && unit_wa.shared_words == 128,
+          "unit WA should keep one workgroup for a cycle");
   const auto command_limit = swap(8193 * 4, 8194 * 4);
   trial(gpu, command_limit, large, {.scratch_bytes = 4}, seen);
   trial(gpu, command_limit, large, {.scratch_bytes = 4, .logical_command_limit = true}, seen);

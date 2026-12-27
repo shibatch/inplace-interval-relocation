@@ -228,16 +228,69 @@ def shared_results(folder):
     return '\n\n'.join(blocks)
 
 
+def hybrid_results(folder):
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for row in read_csv(folder / 'summary.csv'):
+        key = row['device'], row['case']
+        groups.setdefault(key, {})[row['profile'], int(row['grant_bytes'])] = row
+    grants = (32, 128, 512, 2048, 4096)
+    profiles = [('dag', 4096), ('shared', 512)] + [('hybrid', cap) for cap in grants]
+    blocks = []
+    for device in sorted({dev for dev, case in groups}):
+        summary, timings, traffic = [], [], []
+        for (dev, case), trials in groups.items():
+            if dev != device:
+                continue
+            if set(trials) != set(profiles):
+                raise ValueError(f'Incomplete hybrid comparison for {dev} {case}')
+            totals = []
+            for profile, grant in profiles:
+                row = trials[profile, grant]
+                if row['status'] != 'ok' or not row['gpu_ms_median']:
+                    raise ValueError(f'Missing GPU timing for {dev} {case} {profile} {grant}')
+                totals.append(metric(row, 'total'))
+                label = profile if profile != 'hybrid' else f'hybrid {grant} B'
+                workers = int(row['dag_workers'])
+                lanes = 128 if profile == 'dag' else 1
+                count = min(65535, (workers + lanes - 1) // lanes)
+                save_groups = min(65535, (workers + 127) // 128) if int(row['scratch_writes']) else 0
+                rate = int(row['moved_bytes']) / float(row['gpu_ms_median']) / 1e6
+                timings.append((case, label, row['warm_trials'], metric(row, 'total', 'first'),
+                                metric(row, 'total'), extents(row, 'total'), metric(row, 'gpu'),
+                                extents(row, 'gpu'), f'{rate:.2f}'))
+                wa = 1 + int(row['scratch_writes']) / int(row['moved_bytes'])
+                traffic.append((case, label, row['route'], save_groups, count,
+                                integer(row['shared_bytes_per_group']), integer(row['peak_scratch']),
+                                integer(row['scratch_writes']), f'{wa:.9f}'))
+            summary.append((case, *totals))
+        blocks.extend((f'### {names[device]} — hybrid comparison',
+                       table(('Layout', 'External 4 KiB', 'Shared only',
+                              *(f'Hybrid {n} B' for n in grants)), summary),
+                       details('Timings (ms) and effective payload rate',
+                               table(('Layout', 'Profile', 'Repeats', 'First total', 'Total',
+                                      'Total min–max', 'GPU', 'GPU min–max', 'GB/s'), timings)),
+                       details('Workgroups and writes',
+                               table(('Layout', 'Profile', 'Route', 'Save WGs', 'Move WGs',
+                                      'Shared B/WG', 'External peak B', 'External writes B', 'WA'),
+                                     traffic))))
+    return '\n\n'.join(blocks)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results', type=Path)
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
+    hybrid = args.results / 'hybrid'
+    if (hybrid / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'hybrid', hybrid_results(hybrid))
     shared = args.results / 'shared'
     if (shared / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'shared', shared_results(shared))
-        if not (args.results / 'main' / 'summary.csv').is_file():
-            return
+    if not (args.results / 'main' / 'summary.csv').is_file():
+        return
     env = json.loads((args.results / 'main' / 'environment.json').read_text())
     datasets = {suite: read_csv(args.results / suite / 'summary.csv') for suite in SUITES}
     names = dict(line.split('\t', 1) for line in env['devices'])

@@ -287,14 +287,21 @@ std::optional<double> Device::execute(Batch &batch) {
 
 CompressedRelocationPartition Device::shared_schedule(const CompressedRelocation &plan,
                                                        std::uint64_t cap_bytes) const {
+  return hybrid_schedule(plan, {}, cap_bytes);
+}
+
+CompressedRelocationPartition Device::hybrid_schedule(const CompressedRelocation &plan,
+                                                       const Options &options,
+                                                       std::uint64_t cap_bytes) const {
   if (plan.unit != 4 || cap_bytes % 4)
     throw std::invalid_argument("shared DAG requires four-byte units and an aligned cap");
-  // The metadata describes whole paths. Each workgroup makes its own cuts.
-  auto result = plan.partition(UINT64_MAX);
+  // One outer segment per workgroup. Only cuts between these segments cost WA.
+  auto result = plan.choose_partition(options.scratch_bytes, options.write_numerator,
+                                      options.write_denominator);
   const auto available = cap_bytes ? std::min<std::uint64_t>(cap_bytes, info_.shared_bytes)
                                    : info_.shared_bytes;
-  result.shared_words = std::min<std::uint64_t>(available / 4, result.longest);
-  result.lowering_reason = "shared_boundaries";
+  result.shared_words = std::min<std::uint64_t>(available / 4, result.span);
+  result.lowering_reason = result.scratch ? "hybrid_boundaries" : "shared_boundaries";
   return result;
 }
 

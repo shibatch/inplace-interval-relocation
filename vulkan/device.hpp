@@ -96,6 +96,8 @@ public:
 
   CompressedRelocationPartition shared_schedule(const CompressedRelocation &,
                                                  std::uint64_t cap_bytes = 0) const;
+  CompressedRelocationPartition hybrid_schedule(const CompressedRelocation &, const Options &,
+                                                 std::uint64_t shared_cap_bytes = 512) const;
   Batch record(const CompressedRelocation &, const CompressedRelocationPartition &,
                std::span<const Slice> backings, Slice scratch = {});
   Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);

@@ -284,7 +284,7 @@ public:
             scratch, workers, p.limit, groups, static_cast<std::uint32_t>(p.scratch != 0)};
   }
 
-  void dag(DagArguments args, bool direct, bool after_copies) {
+  void dag(DagArguments args, bool direct, bool after_copies, std::uint32_t shared_words) {
     if (after_copies)
       barrier(stages_, compute, access_, shader_access);
     const auto shader = direct ? Device::Shader::direct : Device::Shader::dag;
@@ -294,7 +294,10 @@ public:
       barrier(compute, compute, shader_access, shader_access);
       args.stage_boundaries = 0;
     }
-    dispatch(shader, args, groups);
+    if (shared_words)
+      dispatch(Device::Shader::shared, args, args.workers, 1, shared_words);
+    else
+      dispatch(shader, args, groups);
   }
 
   void rotate(VulkanRotationArguments args) {
@@ -316,8 +319,8 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
                      std::span<const Slice> backings, Slice scratch) {
   if (plan.unit != 4)
     throw std::invalid_argument("Vulkan requires four-byte transfer units");
-  if (p.shared_words && (p.shared_words > info_.shared_bytes / 4 || p.limit != UINT64_MAX ||
-                         p.scratch || p.ordered() || !p.waves.empty()))
+  if (p.shared_words && (p.shared_words > info_.shared_bytes / 4 || !p.limit ||
+                         p.ordered() || !p.waves.empty()))
     throw std::invalid_argument("invalid shared DAG schedule");
   const auto peak = checked::multiply(p.peak_scratch_units(), plan.unit);
   if (scratch.size < peak || (peak && !scratch.buffer))
@@ -428,10 +431,7 @@ Batch Device::record(const CompressedRelocation &plan, const CompressedRelocatio
     if (p.segments) {
       bool direct_only = false;
       const auto args = encoder.dag_arguments(plan, p, backings, scratch_address, direct_only);
-      if (p.shared_words)
-        encoder.dispatch(Shader::shared, args, args.workers, 1, p.shared_words);
-      else
-        encoder.dag(args, direct_only, !ops.empty());
+      encoder.dag(args, direct_only, !ops.empty(), p.shared_words);
     }
     encoder.finish();
     if (!counts.movement_commands() || counts.movement_commands() > p.command_bound())

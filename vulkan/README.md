@@ -90,6 +90,28 @@ python3 vulkan/report.py results
 
 The [shared memory results](../VULKAN_BENCHMARKS.md#shared-memory-dag) can be regenerated independently of the other suites.
 
+## Hybrid DAG comparison
+
+The hybrid schedule uses the existing bounded DAG partition to split long paths across workgroups. An initial dispatch saves one external word per segment of a split cycle, or per additional segment of an open path. A compute barrier makes these words available to the movement dispatch. Each workgroup divides its segment again, staging its internal boundaries in shared memory. The first subsegment takes its saved head from external scratch where required. Other heads are read from the backing before the workgroup starts writing.
+
+```cpp
+Options options{.scratch_bytes = 512};
+const auto hybrid = gpu.hybrid_schedule(plan, options);
+auto external = gpu.buffer(options.scratch_bytes);
+auto batch = gpu.record(plan, hybrid, backings, Slice(external));
+gpu.execute(batch);
+```
+
+The external grant and rational WA limit in `Options` govern the first partition. The optional third argument caps shared bytes per workgroup. It defaults to 512 B for one word per lane. Zero selects the device limit. The specialized array is also bounded by the longest outer segment. A zero external grant or a unit WA cap leaves each path intact and uses only shared memory. The schedule reports actual external storage through `peak_scratch_units() * 4`. Only external boundary saves add to the managed writes when computing total WA.
+
+```sh
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
+  --device 0 --device 1 --suite hybrid --isolate-profiles --rounds 5 --output results/hybrid
+python3 vulkan/report.py results
+```
+
+In `hybrid:512:2000`, 512 is the external byte grant and 2000 allows up to 2.000 total WA. See [hybrid results](../VULKAN_BENCHMARKS.md#hybrid-dag) for actual workgroup counts and payload rates.
+
 ## Reproduce the performance results
 
 The benchmark driver uses the CPU sample's deterministic fixture generator, multiplies every byte coordinate and length of its paper-scale synthetic cases by four, and adds aligned permutations, shifts, a single cycle, and a disjoint copy. Independent aligned/random cases use the listed fixed seeds. The captures read exact four-byte-aligned coordinates from the public reproduction archive, with sparse backing IDs compacted in ascending order. The harness allocates distinct backings per pool and adds untouched guards outside the slices. Allow about 9 GiB of host memory for the largest capture’s original and expected snapshots. Full on these captures also needs about 9 GiB of device memory for backings and scratch together.
