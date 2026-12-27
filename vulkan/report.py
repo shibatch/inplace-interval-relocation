@@ -233,6 +233,7 @@ def rtx_comparison(trials, devices):
     routes = {}
     traffic = {}
     auto_counts = {}
+    auto_writes = {}
     for row in trials:
         if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full', 'copy'):
             continue
@@ -247,13 +248,14 @@ def rtx_comparison(trials, devices):
             method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
                 row['route'], row['route'].capitalize())
             routes[key] = method + (' + Bands' if row.get('recorder') == 'bands' else '')
+            auto_writes[key] = int(row['managed_bytes']), int(row['scratch_writes'])
             auto_counts[key] = (row['copy_commands'], row['dispatches'], row['total_wa'])
         if row['profile'] == 'copy':
             traffic[key] = int(row['scratch_writes']), int(row['moved_bytes'])
         profiles = cases.setdefault(key, {})
         profiles.setdefault(row['profile'], []).append((plan, execute, row['gpu_ms']))
 
-    lines, copies, ranges = [], [], []
+    lines, copies, ranges, writes = [], [], [], []
     for key, profiles in sorted(cases.items()):
         if len(profiles) != 3:
             continue
@@ -279,7 +281,13 @@ def rtx_comparison(trials, devices):
             return f'{min(values):.3f}–{max(values):.3f}'
 
         size, moved = traffic[key]
-        lines.append((key[1], routes[key], *times, f'{size / 1e9:.3f}', f'{execute:,.3f}'))
+        managed, scratch = auto_writes[key]
+        written = managed + scratch
+        auto_exec = statistics.median(sample[1] for sample in profiles['auto'])
+        lines.append((key[1], routes[key], *times, f'{execute:,.3f}',
+                      f'{written / 1e9:.3f} / {size / 1e9:.3f}'))
+        writes.append((key[1], f'{managed:,}', f'{scratch:,}', f'{written:,}', f'{size:,}',
+                       f'{written / 1e6 / auto_exec:.1f}', f'{size / 1e6 / execute:.1f}'))
         copies.append((key[1], f'{size:,}', f'{moved:,}', f'{size + moved:,}',
                        f'{record:.4f}', f'{execute:.3f}',
                        gpu_median('copy')))
@@ -287,13 +295,17 @@ def rtx_comparison(trials, devices):
                        gpu_median('full'), gpu_median('copy'), *auto_counts[key]))
     if lines:
         summary = table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec',
-                         'Full Exec', 'Copy GB', 'Copy Exec'), lines)
+                         'Full Exec', 'Copy Exec', 'GB written (Auto / Copy)'), lines)
         sizes = table(('Layout', 'Copy bytes', 'Moved bytes', 'Full bytes', 'Copy Plan',
                        'Copy Exec', 'Copy GPU'), copies)
         spread = table(('Layout', 'Auto Exec range', 'Copy Exec range', 'Auto GPU', 'Full GPU',
                         'Copy GPU', 'Auto copies', 'Auto dispatches', 'Auto WA'), ranges)
-        return summary, sizes + '\n\n' + details(
-            'Exec ranges and median GPU times (ms), Auto command counts and WA', spread)
+        volume = table(('Layout', 'Auto backing B', 'Auto scratch B', 'Auto total B',
+                        'Copy total B', 'Auto GB/s', 'Copy GB/s'), writes)
+        return summary, '\n\n'.join((
+            sizes,
+            details('Logical writes (bytes) and logical write rates (GB/s)', volume),
+            details('Exec ranges and median GPU times (ms), Auto command counts and WA', spread)))
 
 
 def hybrid_results(folder, extended=False):

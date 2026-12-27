@@ -16,6 +16,8 @@ The target is **4,000,000,000 moved bytes**. This lets Disjoint copy fit both 4 
 
 **Copy bytes** sums the backing extents, including gaps and destination-only ranges. **Full bytes** adds the nonidentity intervals written to their destinations (**Moved bytes**). Each column counts bytes written. The same number of bytes is read. Copy leaves the data in separate storage.
 
+**Logical write rates** divide bytes written by median Exec time, using decimal GB/s. Auto counts all backing writes, including provisional writes, plus every external scratch write. Shared memory writes are excluded. Copy counts the full snapshot once. Cache reuse means these counters cannot tell us how many bytes reached VRAM.
+
 <!-- copy:start -->
 
 | Layout | Copy bytes | Moved bytes | Full bytes | Copy Plan | Copy Exec | Copy GPU |
@@ -49,6 +51,43 @@ The target is **4,000,000,000 moved bytes**. This lets Disjoint copy fit both 4 
 | Single cycle | 4,000,000,000 | 4,000,000,000 | 8,000,000,000 | 0.2967 | 20.419 | 20.371 |
 | Skew swap | 4,000,000,000 | 4,000,000,000 | 8,000,000,000 | 0.2809 | 20.578 | 20.512 |
 | Three blocks | 4,000,000,000 | 4,000,000,000 | 8,000,000,000 | 0.2842 | 20.568 | 20.507 |
+
+<details>
+<summary>Logical writes (bytes) and logical write rates (GB/s)</summary>
+
+| Layout | Auto backing B | Auto scratch B | Auto total B | Copy total B | Auto GB/s | Copy GB/s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | 4,616,593,408 | 937,984 | 4,617,531,392 | 4,000,002,048 | 183.7 | 194.4 |
+| Aligned 256 seed 20261226 | 4,588,122,112 | 8,065,024 | 4,596,187,136 | 4,000,002,048 | 188.8 | 194.5 |
+| Aligned 256 seed 20261227 | 4,632,920,064 | 1,052,672 | 4,633,972,736 | 4,000,002,048 | 187.8 | 194.5 |
+| Aligned 256 seed 512 | 4,553,433,088 | 958,464 | 4,554,391,552 | 4,000,002,048 | 180.6 | 194.3 |
+| Capture-109 | 4,000,000,000 | 0 | 4,000,000,000 | 4,601,565,168 | 194.1 | 195.6 |
+| Capture-254 | 4,000,000,000 | 0 | 4,000,000,000 | 4,673,076,528 | 192.7 | 194.0 |
+| Capture-261 | 4,000,000,000 | 0 | 4,000,000,000 | 4,678,486,144 | 193.2 | 195.8 |
+| Coprime rotation | 4,000,000,000 | 2,000,000,476 | 6,000,000,476 | 4,000,000,000 | 295.0 | 194.1 |
+| Disjoint copy | 4,000,000,000 | 0 | 4,000,000,000 | 8,000,000,000 | 196.7 | 196.9 |
+| Equal swap | 4,000,000,000 | 0 | 4,000,000,000 | 4,000,000,000 | 184.4 | 194.3 |
+| Fibonacci swap | 4,487,836,300 | 689,696 | 4,488,525,996 | 4,000,000,000 | 160.1 | 194.5 |
+| Gaps 64 | 4,000,000,000 | 0 | 4,000,000,000 | 4,055,626,112 | 166.3 | 194.7 |
+| Left shift 1048576 B | 4,000,000,000 | 0 | 4,000,000,000 | 4,001,048,576 | 173.8 | 194.0 |
+| Left shift 256 B | 4,000,000,000 | 1,048,576 | 4,001,048,576 | 4,000,000,256 | 187.7 | 195.6 |
+| Left shift 4096 B | 4,000,000,000 | 1,048,576 | 4,001,048,576 | 4,000,004,096 | 186.1 | 196.2 |
+| Near-equal swap | 4,000,000,004 | 2,000,000,004 | 6,000,000,008 | 4,000,000,004 | 294.7 | 194.8 |
+| Random 1024 | 4,603,713,020 | 918,812 | 4,604,631,832 | 4,000,000,000 | 160.3 | 194.3 |
+| Random 16 | 4,662,491,300 | 862,844 | 4,663,354,144 | 4,000,000,000 | 164.5 | 195.5 |
+| Random 256 | 4,507,458,128 | 915,264 | 4,508,373,392 | 4,000,000,000 | 159.0 | 196.0 |
+| Random 64 | 4,583,085,020 | 915,044 | 4,584,000,064 | 4,000,000,000 | 160.7 | 195.4 |
+| Random 64 seed 20261226 | 4,592,113,088 | 914,920 | 4,593,028,008 | 4,000,000,000 | 159.3 | 194.3 |
+| Random 64 seed 20261227 | 4,652,931,452 | 915,628 | 4,653,847,080 | 4,000,000,000 | 161.2 | 194.4 |
+| Random 64 seed 512 | 4,704,416,692 | 911,256 | 4,705,327,948 | 4,000,000,000 | 160.7 | 194.5 |
+| Right shift 1048576 B | 4,000,000,000 | 0 | 4,000,000,000 | 4,001,048,576 | 175.6 | 194.2 |
+| Right shift 256 B | 4,000,000,000 | 1,048,576 | 4,001,048,576 | 4,000,000,256 | 187.9 | 194.4 |
+| Right shift 4096 B | 4,000,000,000 | 1,048,576 | 4,001,048,576 | 4,000,004,096 | 186.7 | 196.0 |
+| Single cycle | 4,000,000,000 | 1,048,572 | 4,001,048,572 | 4,000,000,000 | 190.1 | 195.9 |
+| Skew swap | 4,000,000,000 | 1,048,572 | 4,001,048,572 | 4,000,000,000 | 190.0 | 194.4 |
+| Three blocks | 4,000,000,000 | 363,636,240 | 4,363,636,240 | 4,000,000,000 | 210.3 | 194.5 |
+
+</details>
 
 <details>
 <summary>Exec ranges and median GPU times (ms), Auto command counts and WA</summary>

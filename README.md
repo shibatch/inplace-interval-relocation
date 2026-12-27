@@ -239,9 +239,11 @@ Times are in milliseconds, reported as the median of three repeats for each phas
 
 Auto, Full and Copy split native transfers into regions of at most **2 GiB**. Any 4, 8 or 12 B remainder after the bulk goes into its own region. All pieces share one `vkCmdCopyBuffer` call, preserving the byte count and WA. The [region size experiment](VULKAN_BENCHMARKS.md#a-single-copy-region-at-the-4-gib-boundary) and [tail experiment](VULKAN_BENCHMARKS.md#splitting-the-copy-tail) show why both splits matter on this driver.
 
-**Why can Auto finish before Copy?** When the moved bytes fill the buffer, Auto's slight lead on Near-equal swap and Coprime rotation may reflect reuse in the RTX 5060 Ti's **32 MiB L2 cache**. Both repeatedly access at most 1 MiB of scratch while processing 4 GB. We did not measure cache hits directly.
+**Why can Auto finish before Copy?** Auto can write fewer bytes. Copy includes gaps and destination-only ranges. In Disjoint copy, Auto writes 4 GB in 20.338 ms and Copy writes 8 GB in 40.639 ms. That works out to almost identical write rates (196.7 and 196.9 GB/s). An independent 4 GB copy took 20.564 ms. The three captures show the same pattern. These four layouts account for every Auto lead above 10%.
 
-**Copy GB** shows the total size of the backing buffers, including gaps and destination-only ranges. In Disjoint copy, Auto issues one native copy for 4 GB. Copy snapshots both buffers, transferring 8 GB. This accounts for the roughly twofold difference. An independent 4 GB copy took 20.564 ms, about 1.1% longer than Auto’s 20.338 ms. The captures also have more data to snapshot (4.602–4.678 GB) than to relocate (4 GB). These four layouts account for every Auto lead above 10%.
+**GB written (Auto / Copy)** lists logical writes in decimal GB, rounded to three places. Auto includes repeated writes to the backing buffers and external scratch, using the same accounting as WA. For example, the 256 B shifts move 256 B less than Copy but write an extra 1 MiB to scratch.
+
+A shorter Exec time alone does not establish higher VRAM write bandwidth. Near-equal swap and Coprime rotation finish slightly sooner with Auto even though it writes about 6 GB to Copy’s 4 GB. Auto repeatedly uses at most 1 MiB of scratch, so the RTX 5060 Ti’s **32 MiB L2 cache** may absorb some of that traffic. We did not measure cache hits or physical VRAM traffic.
 
 The benchmark restores the input before each trial. Across the 29 layouts, every one of the 29,000,002,049 relocated 32-bit words differed from the original word at its destination. This check covers relocation destinations only. Copy and Full leave the temporary buffer uninitialized, so reused device memory could contain data from a previous trial.
 
@@ -249,36 +251,36 @@ See [copy sizes, GPU timings and trial ranges](VULKAN_BENCHMARKS.md#single-copy-
 
 <!-- vulkan:start -->
 
-| Layout | Auto route | Auto Plan | Full Plan | Auto Exec | Full Exec | Copy GB | Copy Exec |
+| Layout | Auto route | Auto Plan | Full Plan | Auto Exec | Full Exec | Copy Exec | GB written (Auto / Copy) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Aligned 1024 | Reuse + Bands | 17.233 | 0.558 | **25.134** | 41.144 | 4.000 | 20.580 |
-| Aligned 256 seed 20261226 | Reuse + Bands | 5.116 | 0.364 | **24.345** | 40.997 | 4.000 | 20.569 |
-| Aligned 256 seed 20261227 | Reuse + Bands | 4.882 | 0.364 | **24.676** | 41.190 | 4.000 | 20.568 |
-| Aligned 256 seed 512 | Reuse + Bands | 5.018 | 0.368 | **25.221** | 41.169 | 4.000 | 20.589 |
-| Capture-109 | Reverse waves + Bands | 1.431 | 0.327 | **20.609** | 44.114 | 4.602 | 23.523 |
-| Capture-254 | Reverse waves + Bands | 2.167 | 0.335 | **20.760** | 45.529 | 4.673 | 24.090 |
-| Capture-261 | Reverse waves + Bands | 1.814 | 0.364 | **20.706** | 44.732 | 4.678 | 23.898 |
-| Coprime rotation | Snapshot | 2.741 | 0.293 | **20.339** | 83.503 | 4.000 | 20.604 |
-| Disjoint copy | Reverse waves | 0.294 | 0.295 | **20.338** | 61.208 | 8.000 | 40.639 |
-| Equal swap | DAG | 0.476 | 0.286 | **21.690** | 41.107 | 4.000 | 20.586 |
-| Fibonacci swap | Reuse + Bands | 1.167 | 0.289 | **28.035** | 82.754 | 4.000 | 20.566 |
-| Gaps 64 | Reverse waves + Bands | 7.001 | 0.330 | **24.051** | 72.873 | 4.056 | 20.831 |
-| Left shift 1048576 B | Reverse waves | 0.309 | 0.287 | **23.021** | 41.143 | 4.001 | 20.621 |
-| Left shift 256 B | Reverse waves | 0.300 | 0.292 | **21.316** | 41.154 | 4.000 | 20.453 |
-| Left shift 4096 B | Reverse waves | 0.297 | 0.294 | **21.502** | 41.466 | 4.000 | 20.388 |
-| Near-equal swap | Snapshot | 2.742 | 0.264 | **20.362** | 61.806 | 4.000 | 20.531 |
-| Random 1024 | Reuse + Bands | 26.790 | 0.595 | **28.722** | 77.062 | 4.000 | 20.590 |
-| Random 16 | Reuse + Bands | 1.601 | 0.290 | **28.343** | 70.487 | 4.000 | 20.459 |
-| Random 256 | Reuse + Bands | 6.275 | 0.379 | **28.352** | 76.080 | 4.000 | 20.411 |
-| Random 64 | Reuse + Bands | 2.481 | 0.328 | **28.526** | 74.166 | 4.000 | 20.476 |
-| Random 64 seed 20261226 | Reuse + Bands | 2.500 | 0.328 | **28.831** | 75.723 | 4.000 | 20.589 |
-| Random 64 seed 20261227 | Reuse + Bands | 2.880 | 0.325 | **28.865** | 77.111 | 4.000 | 20.580 |
-| Random 64 seed 512 | Reuse + Bands | 2.469 | 0.330 | **29.275** | 75.149 | 4.000 | 20.563 |
-| Right shift 1048576 B | Reverse waves | 0.292 | 0.289 | **22.774** | 41.213 | 4.001 | 20.603 |
-| Right shift 256 B | Reverse waves | 0.293 | 0.294 | **21.299** | 41.176 | 4.000 | 20.575 |
-| Right shift 4096 B | Reverse waves | 0.296 | 0.286 | **21.434** | 41.172 | 4.000 | 20.404 |
-| Single cycle | Snapshot | 0.305 | 0.289 | **21.049** | 84.718 | 4.000 | 20.419 |
-| Skew swap | Snapshot | 0.297 | 0.287 | **21.062** | 84.153 | 4.000 | 20.578 |
-| Three blocks | Snapshot | 0.841 | 0.288 | **20.752** | 41.205 | 4.000 | 20.568 |
+| Aligned 1024 | Reuse + Bands | 17.233 | 0.558 | **25.134** | 41.144 | 20.580 | 4.618 / 4.000 |
+| Aligned 256 seed 20261226 | Reuse + Bands | 5.116 | 0.364 | **24.345** | 40.997 | 20.569 | 4.596 / 4.000 |
+| Aligned 256 seed 20261227 | Reuse + Bands | 4.882 | 0.364 | **24.676** | 41.190 | 20.568 | 4.634 / 4.000 |
+| Aligned 256 seed 512 | Reuse + Bands | 5.018 | 0.368 | **25.221** | 41.169 | 20.589 | 4.554 / 4.000 |
+| Capture-109 | Reverse waves + Bands | 1.431 | 0.327 | **20.609** | 44.114 | 23.523 | 4.000 / 4.602 |
+| Capture-254 | Reverse waves + Bands | 2.167 | 0.335 | **20.760** | 45.529 | 24.090 | 4.000 / 4.673 |
+| Capture-261 | Reverse waves + Bands | 1.814 | 0.364 | **20.706** | 44.732 | 23.898 | 4.000 / 4.678 |
+| Coprime rotation | Snapshot | 2.741 | 0.293 | **20.339** | 83.503 | 20.604 | 6.000 / 4.000 |
+| Disjoint copy | Reverse waves | 0.294 | 0.295 | **20.338** | 61.208 | 40.639 | 4.000 / 8.000 |
+| Equal swap | DAG | 0.476 | 0.286 | **21.690** | 41.107 | 20.586 | 4.000 / 4.000 |
+| Fibonacci swap | Reuse + Bands | 1.167 | 0.289 | **28.035** | 82.754 | 20.566 | 4.489 / 4.000 |
+| Gaps 64 | Reverse waves + Bands | 7.001 | 0.330 | **24.051** | 72.873 | 20.831 | 4.000 / 4.056 |
+| Left shift 1048576 B | Reverse waves | 0.309 | 0.287 | **23.021** | 41.143 | 20.621 | 4.000 / 4.001 |
+| Left shift 256 B | Reverse waves | 0.300 | 0.292 | **21.316** | 41.154 | 20.453 | 4.001 / 4.000 |
+| Left shift 4096 B | Reverse waves | 0.297 | 0.294 | **21.502** | 41.466 | 20.388 | 4.001 / 4.000 |
+| Near-equal swap | Snapshot | 2.742 | 0.264 | **20.362** | 61.806 | 20.531 | 6.000 / 4.000 |
+| Random 1024 | Reuse + Bands | 26.790 | 0.595 | **28.722** | 77.062 | 20.590 | 4.605 / 4.000 |
+| Random 16 | Reuse + Bands | 1.601 | 0.290 | **28.343** | 70.487 | 20.459 | 4.663 / 4.000 |
+| Random 256 | Reuse + Bands | 6.275 | 0.379 | **28.352** | 76.080 | 20.411 | 4.508 / 4.000 |
+| Random 64 | Reuse + Bands | 2.481 | 0.328 | **28.526** | 74.166 | 20.476 | 4.584 / 4.000 |
+| Random 64 seed 20261226 | Reuse + Bands | 2.500 | 0.328 | **28.831** | 75.723 | 20.589 | 4.593 / 4.000 |
+| Random 64 seed 20261227 | Reuse + Bands | 2.880 | 0.325 | **28.865** | 77.111 | 20.580 | 4.654 / 4.000 |
+| Random 64 seed 512 | Reuse + Bands | 2.469 | 0.330 | **29.275** | 75.149 | 20.563 | 4.705 / 4.000 |
+| Right shift 1048576 B | Reverse waves | 0.292 | 0.289 | **22.774** | 41.213 | 20.603 | 4.000 / 4.001 |
+| Right shift 256 B | Reverse waves | 0.293 | 0.294 | **21.299** | 41.176 | 20.575 | 4.001 / 4.000 |
+| Right shift 4096 B | Reverse waves | 0.296 | 0.286 | **21.434** | 41.172 | 20.404 | 4.001 / 4.000 |
+| Single cycle | Snapshot | 0.305 | 0.289 | **21.049** | 84.718 | 20.419 | 4.001 / 4.000 |
+| Skew swap | Snapshot | 0.297 | 0.287 | **21.062** | 84.153 | 20.578 | 4.001 / 4.000 |
+| Three blocks | Snapshot | 0.841 | 0.288 | **20.752** | 41.205 | 20.568 | 4.364 / 4.000 |
 
 <!-- vulkan:end -->
