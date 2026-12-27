@@ -219,7 +219,8 @@ public:
     return Device::Shader::move4;
   }
 
-  void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {}) {
+  void copies(std::span<const Operation> ops, std::span<const ChainArguments> chains = {},
+              CopyTail tail = CopyTail::keep) {
     std::vector<vk::BufferCopy> regions;
     for (std::size_t i = 0; i < ops.size();) {
       const auto &op = ops[i++];
@@ -253,6 +254,24 @@ public:
         while (!owner_.split_driver_ && i < ops.size() && !ops[i].barrier && !ops[i].move &&
                !ops[i].chain && ops[i].source == op.source && ops[i].destination == op.destination)
           regions.push_back(ops[i++].region);
+        // Only the copy baseline requests this experiment. The two pieces
+        // are disjoint, so separate commands need no intervening barrier.
+        if (tail != CopyTail::keep && regions.size() == 1) {
+          auto &region = regions.front();
+          const auto bytes = region.size % 16;
+          if (bytes && region.size > bytes) {
+            region.size -= bytes;
+            const vk::BufferCopy last(region.srcOffset + region.size, region.dstOffset + region.size, bytes);
+            if (tail == CopyTail::commands) {
+              begin_movement();
+              cmd_.copyBuffer(op.source, op.destination, regions);
+              ++batch_.counts_.copy_commands;
+              ++batch_.counts_.copy_regions;
+              regions.clear();
+            }
+            regions.push_back(last);
+          }
+        }
         begin_movement();
         cmd_.copyBuffer(op.source, op.destination, regions);
         ++batch_.counts_.copy_commands;
@@ -580,17 +599,17 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
   return batch;
 }
 
-Batch Device::record_copy(std::span<const Slice> backings, Slice destination) {
-  return record_snapshot({}, backings, destination, true);
+Batch Device::record_copy(std::span<const Slice> backings, Slice destination, CopyTail tail) {
+  return record_snapshot({}, backings, destination, true, tail);
 }
 
 Batch Device::record_full(std::span<const Move> requested, std::span<const Slice> backings,
                           Slice scratch) {
-  return record_snapshot(requested, backings, scratch, false);
+  return record_snapshot(requested, backings, scratch, false, CopyTail::keep);
 }
 
 Batch Device::record_snapshot(std::span<const Move> requested, std::span<const Slice> backings,
-                              Slice scratch, bool copy_only) {
+                              Slice scratch, bool copy_only, CopyTail tail) {
   validate_backings(backings, scratch);
   for (const auto &move : requested)
     check_move_extents(move, backings);
@@ -620,7 +639,7 @@ Batch Device::record_snapshot(std::span<const Move> requested, std::span<const S
     }
     counts.logical_transfers = ops.size();
     Encoder encoder(*this, batch, false);
-    encoder.copies(ops);
+    encoder.copies(ops, {}, tail);
     encoder.finish();
   }
   end_submission(batch);

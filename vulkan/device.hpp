@@ -17,6 +17,8 @@ namespace relocation_vk {
 
 class Device;
 
+enum class CopyTail { keep, regions, commands };
+
 class Buffer {
   friend class Device;
   friend class Encoder;
@@ -119,14 +121,14 @@ public:
   Batch record_cooperative(const CompressedRelocation &, const CompressedRelocationPartition &,
                            std::span<const Slice> backings, Slice scratch = {},
                            CooperativeOptions options = {});
-  Batch record_copy(std::span<const Slice>, Slice destination);
+  Batch record_copy(std::span<const Slice>, Slice destination, CopyTail tail = CopyTail::keep);
   Batch record_full(std::span<const Move>, std::span<const Slice>, Slice scratch);
   Batch record_rotation(std::span<const Move>, std::span<const Slice>, Slice scratch);
   // Submits and waits for completion. If supported, returns GPU milliseconds.
   std::optional<double> execute(Batch &);
 
 private:
-  Batch record_snapshot(std::span<const Move>, std::span<const Slice>, Slice, bool copy_only);
+  Batch record_snapshot(std::span<const Move>, std::span<const Slice>, Slice, bool copy_only, CopyTail);
   friend class Encoder;
   struct Pipeline {
     vk::UniquePipelineLayout layout;

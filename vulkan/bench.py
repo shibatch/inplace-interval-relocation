@@ -84,7 +84,11 @@ def profile(mode, scratch=MIB, wa=2000):
 def experiment(cases, suite):
     swaps = ('Equal swap', 'Skew swap', 'Near-equal swap', 'Fibonacci swap',
              'Coprime rotation', 'Single cycle')
-    if suite == 'selection':
+    if suite == 'copy-tail':
+        for extra in range(0, 17, 4):
+            yield f'64 MiB + {extra} B', [(0, 0, 0, 4, 64 * MIB + extra - 4)], [
+                profile(mode) for mode in ('copy', 'copy-regions', 'copy-commands')]
+    elif suite == 'selection':
         for name, moves in cases.items():
             yield name, moves, [profile('auto'), profile('standard')]
     elif suite == 'auto-full':
@@ -162,7 +166,7 @@ def verify_trials(rows, profiles, rounds):
     expected = {tuple(p.split(':')) for p in profiles}
 
     def condition(profile, grant, wa):
-        return (profile,) if profile in ('full', 'copy') else (profile, grant, wa)
+        return (profile,) if profile in ('full', 'copy', 'copy-regions', 'copy-commands') else (profile, grant, wa)
 
     grouped = {condition(*p): [] for p in expected}
     for row in rows:
@@ -237,7 +241,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'selection', 'auto-full', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
+    p.add_argument('--suite', choices=('main', 'selection', 'auto-full', 'copy-tail', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')

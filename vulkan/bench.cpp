@@ -76,7 +76,7 @@ Profile profile(std::string_view text) {
     p.options.mode = Mode::reuse;
   else if (p.name == "waves")
     p.options.mode = Mode::waves;
-  else if (p.name == "copy")
+  else if (p.name == "copy" || p.name == "copy-regions" || p.name == "copy-commands")
     p.copy = true;
   else if (p.name == "full")
     p.full = true;
@@ -180,6 +180,8 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto external = profile.shared ? 0 : capacity;
         Scratch scratch(gpu, external);
         fixture.restore();
+        const auto tail = profile.name == "copy-regions" ? CopyTail::regions :
+                          profile.name == "copy-commands" ? CopyTail::commands : CopyTail::keep;
         const auto start = Clock::now();
         const auto plan = snapshot || profile.rotate ? CompressedRelocation{} :
                          gpu.plan(moves, fixture.backings());
@@ -191,7 +193,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto scheduled = Clock::now();
         // Guard restoration is outside the timed section. The initial begin
         // and end guards were written by Scratch before the timer started.
-        auto batch = profile.copy ? gpu.record_copy(fixture.backings(), scratch.lease()) :
+        auto batch = profile.copy ? gpu.record_copy(fixture.backings(), scratch.lease(), tail) :
                      profile.full ? gpu.record_full(moves, fixture.backings(), scratch.lease()) :
                      profile.rotate ? gpu.record_rotation(moves, fixture.backings(), scratch.lease()) :
                      profile.cooperative ? gpu.record_cooperative(plan, selected, fixture.backings(),

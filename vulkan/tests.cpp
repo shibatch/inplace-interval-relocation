@@ -441,6 +441,23 @@ void directed(Device &gpu, Coverage &seen) {
     source.verify(destination.lease());
     destination.verify(bytes);
   }
+  for (std::uint64_t bytes : {4, 16, 20, 24, 28, 32}) {
+    Fixture source(gpu, {}, std::array{bytes});
+    source.restore();
+    for (auto mode : {CopyTail::keep, CopyTail::regions, CopyTail::commands}) {
+      Scratch destination(gpu, bytes);
+      destination.mark_unused(0);
+      auto raw = gpu.record_copy(source.backings(), destination.lease(), mode);
+      const bool split = mode != CopyTail::keep && bytes > 16 && bytes % 16;
+      require(raw.counts().copy_regions == (split ? 2u : 1u) &&
+                  raw.counts().copy_commands == (split && mode == CopyTail::commands ? 2u : 1u) &&
+                  raw.counts().scratch_writes == bytes && raw.counts().logical_transfers == 1,
+              "copy tail encoding mismatch");
+      gpu.execute(raw);
+      source.verify(destination.lease());
+      destination.verify(bytes);
+    }
+  }
   const auto rotation = swap(3072, 3080);
   Fixture fixture(gpu, rotation, large);
   Scratch full(gpu, large.front());

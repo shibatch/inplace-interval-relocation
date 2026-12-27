@@ -59,25 +59,25 @@ The comparison uses logical relocation volume. Auto can also write temporary dat
 
 Skew swap exchanges adjacent blocks of 64 MiB and 4 B. The last word moves to the front and every other word shifts right by 4 B. There are no gaps. Auto writes all 67,108,868 bytes to the backing buffer and 1,048,324 bytes to external scratch.
 
-A separate RTX 5060 Ti test varied only the length of a single copy region. Both buffer offsets stayed at 128 B. Each time is the median of seven timed runs after one warm-up.
+### Splitting the copy tail
 
-| Bytes beyond 64 MiB | Copy Exec (ms) | Copy GPU (ms) |
-| --- | --- | --- |
-| 0 | 0.374 | 0.335 |
-| 4 | 1.086 | 1.049 |
-| 8 | 0.585 | 0.546 |
-| 12 | 1.087 | 1.050 |
-| 16 | 0.373 | 0.335 |
+On the RTX 5060 Ti (NVIDIA 595.112.07), we held both offsets at 128 B and varied the total length. For each length we compared one region with two ways of separating the final 4, 8 or 12 bytes from a multiple-of-16 prefix. **Regions** submits both regions in one `vkCmdCopyBuffer`. **Commands** records two calls in the same submission. Neither needs a barrier between the disjoint pieces. Both keep a single region when the length is divisible by 16.
 
-The GPU time depends strongly on the copy length modulo 16 on this device and driver. The measurements do not identify the internal driver path. Copy provides a reference for the exact buffer length, so a relocation using a different mix of transfers and compute shaders can finish faster.
+| Bytes beyond 64 MiB | Copy Exec (ms) | Regions Exec (ms) | Commands Exec (ms) |
+| --- | --- | --- | --- |
+| 0 | 0.370 | 0.370 | 0.372 |
+| 4 | 1.087 | 0.371 | 0.372 |
+| 8 | 0.586 | 0.370 | 0.370 |
+| 12 | 1.089 | 0.372 | 0.371 |
+| 16 | 0.371 | 0.371 | 0.370 |
 
-To repeat the sweep with the benchmark binary, use a shift fixture to set the backing extent. The `copy` profile ignores the shift itself.
+Each cell is the median of nine timed trials after one warm-up, rotating the order. The benchmark verifies all bytes after each copy. At +4 B the GPU timestamps also fell from 1.050 ms to 0.335 ms with Regions. Separating the tail recovered the aligned throughput without increasing the command count. This is consistent with the driver choosing a transfer width per region based on length, though the measurements cannot establish the actual instruction widths.
+
+The main comparison retains the original Copy and Full encodings. This separate sweep uses a shift fixture only to set the buffer size. The three copy profiles ignore the shift itself.
 
 ```sh
-for extra in 0 4 8 12 16; do
-  printf '1\n0 0 0 4 %s\n' "$((67108864 + extra - 4))" |
-    build-vulkan/relocation_vk_bench 0 7 "size+$extra" copy:1048576:2000
-done
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 \
+  --suite copy-tail --rounds 9 --output results/copy-tail
 ```
 
 ## Automatic recorder selection
