@@ -498,7 +498,8 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
     } else {
       step.args.table = batch.cooperative_.address();
       step.args.scratch = scratch_address;
-      encoder.dispatch(Shader::cooperative, step.args, step.args.groups, 1, options.lanes);
+      encoder.dispatch(step.wave ? Shader::wave : Shader::cooperative,
+                       step.args, step.args.groups, 1, options.lanes);
     }
   }
   if (stats.dag_workers) {

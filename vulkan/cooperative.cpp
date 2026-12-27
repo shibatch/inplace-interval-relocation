@@ -32,7 +32,7 @@ struct Builder {
   std::vector<Index> descriptors{};
   std::map<Index, Index> occupied{};
   Index groups = 0;
-  bool rotating = false;
+  bool rotating = false, wave = false;
 
   Index at(Location loc, Index bytes, bool temporary = false) const {
     if (loc.buffer_id >= (temporary ? 1 : backings.size()))
@@ -43,7 +43,9 @@ struct Builder {
   void flush() {
     if (!groups)
       return;
-    auto &args = out.steps.emplace_back().args;
+    auto &step = out.steps.emplace_back();
+    step.wave = wave;
+    auto &args = step.args;
     args.base = narrow(out.data.size());
     args.records = narrow(descriptors.size() / 4);
     args.groups = narrow(groups);
@@ -61,7 +63,10 @@ struct Builder {
   // conservative test also cuts dependencies on reused scratch slots.
   void chain(std::span<const Index> bands, Index bytes, bool rotation) {
     const Index words = bytes / 4;
-    const Index tiles = (words + options.lanes - 1) / options.lanes;
+    // The wave shader copies one aligned uvec4 or one scalar per lane.
+    const bool vectorized = wave && ((bands[0] | bands[1]) & 15) == 0;
+    const Index lanes = vectorized ? (words + 3) / 4 : words;
+    const Index tiles = (lanes + options.lanes - 1) / options.lanes;
     if (groups + tiles > UINT32_MAX || rotating != rotation)
       flush();
     for (auto start : bands) {
@@ -81,7 +86,7 @@ struct Builder {
                                            (bands.size() - 1) | (rotation ? 256u : 0u)});
     out.data.insert(out.data.end(), bands.begin(), bands.end());
     groups += tiles;
-    out.counts.active_lanes += words;
+    out.counts.active_lanes += lanes;
     out.counts.rotations += rotation;
   }
 
@@ -126,10 +131,11 @@ struct Builder {
     return i;
   }
 
-  void ordinary(Transfers ops) {
+  void ordinary(Transfers ops, bool reverse_wave = false) {
+    wave = reverse_wave;
     while (!ops.empty()) {
       const auto &first = ops.front();
-      const auto n = schedule::copy_chain_size(ops);
+      const auto n = wave ? 1 : schedule::copy_chain_size(ops);
       const auto bytes = first.bytes;
       std::array<Index, schedule::max_chain_links + 1> bands;
       bands[0] = at(first.destination, bytes, first.destination_is_scratch);
@@ -155,6 +161,7 @@ struct Builder {
       ops = ops.subspan(n);
     }
     flush();
+    wave = false;
   }
 
   bool cycles(Transfers ops);
@@ -285,7 +292,7 @@ Program compile(const CompressedRelocation &plan, const CompressedRelocationPart
   c.managed_bytes = (plan.writes + p.provisional) * 4;
   c.logical_transfers = p.program.calls;
   for (const auto &wave : p.waves) {
-    b.ordinary(wave);
+    b.ordinary(wave, true);
     c.logical_transfers += wave.size();
   }
   if (p.ordered()) {

@@ -118,6 +118,27 @@ std::vector<Move> swap(std::uint64_t left, std::uint64_t right) {
 // A sequential scratch write must feed the restore, whereas a rotation
 // needs the original first word. Neither may read uninitialized scratch.
 void cooperative_cases(Device &gpu) {
+  // One vector tile plus a short tail, with either endpoint displaced.
+  const std::array<std::uint64_t, 2> extents{4096, 4096};
+  for (unsigned src : {0, 4})
+    for (unsigned dst : {0, 8})
+      for (unsigned tail : {0, 1, 2, 3}) {
+        const unsigned words = 512 + tail;
+        const std::array moves{Move{{0, src}, {1, dst}, 4 * words}};
+        Fixture copy(gpu, moves, extents);
+        copy.restore();
+        const auto plan = gpu.plan(moves, copy.backings());
+        const auto schedule = plan.choose_execution({});
+        require(schedule.waves.size() == 1, "expected one reverse wave");
+        auto work = gpu.record_cooperative(plan, schedule, copy.backings(), {}, {128, 0});
+        const auto active = src || dst ? words : (words + 3) / 4;
+        require(work.counts().active_lanes == active &&
+                    work.counts().cooperative_groups == (active + 127) / 128,
+                "incorrect reverse wave tile width");
+        gpu.execute(work);
+        copy.verify();
+      }
+
   using Partition = CompressedRelocationPartition;
   const std::array<std::uint64_t, 1> sizes{2048};
   const auto transfer = [](std::size_t src, std::size_t dst, std::size_t bytes,

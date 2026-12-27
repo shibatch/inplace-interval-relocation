@@ -11,6 +11,7 @@ struct Arguments {
 };
 struct Step {
   Arguments args;
+  bool wave = false;
   // An overlapping Move retains the existing residue/tiled shader.
   Index src = 0, dst = 0, words = 0, tile = 0;
 };

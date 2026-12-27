@@ -3,7 +3,7 @@ project(relocation_vulkan LANGUAGES CXX)
 
 find_package(Vulkan 1.2 REQUIRED)
 find_program(GLSLC glslc REQUIRED)
-set(shaders relocation_compressed relocation_memmove relocation_chain rotation_tiled cooperative)
+set(shaders relocation_compressed relocation_memmove relocation_chain rotation_tiled cooperative relocation_wave)
 set(compiled_shaders)
 foreach(shader IN LISTS shaders)
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${shader}.inc")

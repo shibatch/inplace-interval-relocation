@@ -123,7 +123,7 @@ private:
     vk::UniquePipelineLayout layout;
     vk::UniquePipeline program;
   };
-  enum class Shader { dag, direct, move, chain, rotate, shared, cooperative };
+  enum class Shader { dag, direct, move, chain, rotate, shared, cooperative, wave };
   Buffer allocate(vk::DeviceSize, bool host);
   void validate(Slice slice) const;
   void validate_backings(std::span<const Slice>, Slice scratch = {}) const;
@@ -139,7 +139,7 @@ private:
   vk::UniqueDevice device_;
   vk::Queue queue_;
   vk::UniqueCommandPool commands_;
-  std::map<std::uint32_t, Pipeline> cooperative_pipelines_;
+  std::map<std::uint32_t, Pipeline> cooperative_pipelines_, wave_pipelines_;
   std::array<Pipeline, 5> pipelines_;
   enum class SharedVariant { wide, small, compact };
   std::map<std::pair<std::uint32_t, SharedVariant>, Pipeline> shared_pipelines_;

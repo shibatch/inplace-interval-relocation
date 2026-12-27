@@ -18,6 +18,9 @@ inline constexpr vk::PipelineStageFlags transfer_stage = vk::PipelineStageFlagBi
 inline constexpr auto producer_stages =
     vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost;
 
+constexpr std::uint32_t wave_spv[] =
+#include "relocation_wave.inc"
+;
 constexpr std::uint32_t cooperative_spv[] =
 #include "cooperative.inc"
 ;
@@ -325,14 +328,17 @@ const Device::Pipeline &Device::pipeline(Shader shader, std::uint32_t specializa
   auto variant = SharedVariant::wide;
   if (shared && split_driver_ && groups >= 128)
     variant = groups > 2048 ? SharedVariant::compact : SharedVariant::small;
-  const bool cooperative = shader == Shader::cooperative;
-  auto &cached = cooperative ? cooperative_pipelines_[specialization_value]
-                        : shared ? shared_pipelines_[{specialization_value, variant}]
-                        : pipelines_[static_cast<std::size_t>(shader)];
+  const bool wave = shader == Shader::wave;
+  const bool cooperative = wave || shader == Shader::cooperative;
+  auto &cached = wave ? wave_pipelines_[specialization_value]
+      : cooperative ? cooperative_pipelines_[specialization_value]
+      : shared ? shared_pipelines_[{specialization_value, variant}]
+      : pipelines_[static_cast<std::size_t>(shader)];
   if (cached.program)
     return cached;
   const bool dag = shader == Shader::dag || shader == Shader::direct;
   std::span<const std::uint32_t> code = dag ? std::span<const std::uint32_t>(dag_spv)
+      : wave ? std::span<const std::uint32_t>(wave_spv)
       : cooperative ? std::span<const std::uint32_t>(cooperative_spv)
       : variant == SharedVariant::compact ? std::span<const std::uint32_t>(compact_shared_spv)
       : variant == SharedVariant::small ? std::span<const std::uint32_t>(small_shared_spv)

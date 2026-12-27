@@ -213,7 +213,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         // Report the largest declared shared array footprint among movement
         // shaders. The cooperative kernel has 129 addresses and 128 heads.
         std::uint64_t shared_bytes = 4 * selected.shared_words;
-        if (counts.cooperative_groups)
+        if (counts.cooperative_groups && (selected.waves.empty() || counts.rotations || selected.program.calls))
           shared_bytes = 129 * sizeof(std::uint64_t) + 128 * sizeof(std::uint32_t);
         if (profile.cooperative && counts.dag_workers)
           shared_bytes = std::max(shared_bytes, 4 * std::min<std::uint64_t>(128, selected.span));

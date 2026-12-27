@@ -2104,7 +2104,24 @@ On Random 1024 the cooperative recorder packs 4,856 rotations into five dispatch
 
 The 128-lane Uniform run splits the final permutation across 1,026 workgroups and uses 4,096 external bytes at WA 1.230548. Bands retains 916,640 external bytes at WA 1.230958. Uniform requires 4,717,512 metadata bytes versus 614,128 for Bands. On the RTX its recording time rises from 7.622 to 21.886 ms. The smaller scratch footprint is useful when storage matters, while Bands gives the lower end-to-end time here.
 
-The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versus Auto's 13.352 ms on Aligned 1024, but 1.229 ms versus 1.103 ms on Fibonacci swap. On Capture-254 both recorders use reverse waves. Bands reduces the RTX command count from 360 to 74 and total time from 33.192 to 25.565 ms. On the Arc, batching the same layout increases total time from 74.071 to 79.614 ms. The default recorder remains available for all layouts.
+The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versus Auto's 13.352 ms on Aligned 1024, but 1.229 ms versus 1.103 ms on Fibonacci swap.
+
+#### Reverse wave copies
+
+The four layouts below were remeasured with Auto and Bands interleaved on each device. Other rows retain their earlier measurements. The previous Bands run used the general scalar chain shader. The new wave shader skips shared address staging and copies one `uvec4` per lane when both addresses are 16-byte aligned. It handles a short tail or unaligned addresses with scalar accesses. This comparison includes both changes. The command counts and write amplification stayed the same.
+
+Each pair shows medians in milliseconds, with the previous Bands run first and the new run second. The tables below compare the new run with Auto.
+
+| GPU | Layout | Bands GPU time | Bands total time |
+| --- | --- | --- | --- |
+| RTX 5060 Ti | Disjoint copy | 0.071 → 0.042 | 0.476 → 0.506 |
+| RTX 5060 Ti | Capture-254 | 23.120 → 20.802 | 25.565 → 23.285 |
+| RTX 5060 Ti | Capture-261 | 22.791 → 20.795 | 24.920 → 22.832 |
+| RTX 5060 Ti | Capture-109 | 22.944 → 20.814 | 24.438 → 22.306 |
+| Arc A770 | Disjoint copy | 0.277 → 0.124 | 0.658 → 0.552 |
+| Arc A770 | Capture-254 | 76.891 → 47.478 | 79.614 → 49.876 |
+| Arc A770 | Capture-261 | 76.480 → 36.917 | 78.701 → 39.177 |
+| Arc A770 | Capture-109 | 74.465 → 30.137 | 76.135 → 31.597 |
 
 <!-- cooperative:start -->
 
@@ -2123,7 +2140,7 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Random 1024 | reuse | 57.487 | 41.515 | 56.394 | 31.779 | 16.853 | 17.469 |
 | Gaps 64 | snapshot | 32.219 | 33.255 | 33.200 | 19.642 | 21.038 | 20.990 |
 | Coprime rotation | snapshot | 0.374 | 0.469 | 0.493 | 0.079 | 0.081 | 0.081 |
-| Disjoint copy | waves | 0.328 | 0.476 | — | 0.062 | 0.071 | — |
+| Disjoint copy | waves | 0.358 | 0.506 | — | 0.064 | 0.042 | — |
 | Single cycle | snapshot | 0.324 | 0.432 | 0.436 | 0.053 | 0.053 | 0.052 |
 | Right shift 256 B | waves | 0.524 | 0.529 | — | 0.249 | 0.251 | — |
 | Left shift 256 B | waves | 0.623 | 0.623 | — | 0.345 | 0.346 | — |
@@ -2138,9 +2155,9 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Random 64 seed 512 | reuse | 0.884 | 0.734 | 16.332 | 0.244 | 0.058 | 0.664 |
 | Aligned 256 seed 512 | reuse | 2.621 | 1.852 | 14.665 | 0.929 | 0.160 | 0.585 |
 | Aligned 1024 | reuse | 13.352 | 7.836 | 19.166 | 5.832 | 0.753 | 1.274 |
-| Capture-254 | waves | 33.192 | 25.565 | — | 30.357 | 23.120 | — |
-| Capture-261 | waves | 23.755 | 24.920 | — | 21.743 | 22.791 | — |
-| Capture-109 | waves | 22.339 | 24.438 | — | 20.859 | 22.944 | — |
+| Capture-254 | waves | 32.841 | 23.285 | — | 30.376 | 20.802 | — |
+| Capture-261 | waves | 23.796 | 22.832 | — | 21.734 | 20.795 | — |
+| Capture-109 | waves | 22.274 | 22.306 | — | 20.880 | 20.814 | — |
 
 <details>
 <summary>All profiles and timings (ms)</summary>
@@ -2195,8 +2212,8 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Coprime rotation | coop-bands | 0.004 | 0.017 | 0.321 | 0.081 | 0.080–0.081 | 0.530 | 0.469 | 0.465–0.481 |
 | Coprime rotation | coop-dag | 0.003 | 0.001 | 0.326 | 8.033 | 8.026–8.039 | 105.729 | 8.402 | 8.397–8.414 |
 | Coprime rotation | dag | 0.003 | 0.002 | 0.326 | 1.637 | 1.631–1.643 | 104.458 | 2.036 | 2.001–2.052 |
-| Disjoint copy | auto | 0.003 | 0.002 | 0.222 | 0.062 | 0.062–0.062 | 0.349 | 0.328 | 0.326–0.357 |
-| Disjoint copy | coop-bands | 0.004 | 0.002 | 0.353 | 0.071 | 0.070–0.073 | 43.925 | 0.476 | 0.457–0.524 |
+| Disjoint copy | auto | 0.009 | 0.005 | 0.231 | 0.064 | 0.064–0.066 | 0.344 | 0.358 | 0.353–0.364 |
+| Disjoint copy | coop-bands | 0.007 | 0.004 | 0.408 | 0.042 | 0.042–0.042 | 27.505 | 0.506 | 0.464–0.525 |
 | Single cycle | auto | 0.004 | 0.008 | 0.216 | 0.053 | 0.052–0.053 | 0.407 | 0.324 | 0.313–0.333 |
 | Single cycle | coop | 0.004 | 0.008 | 0.326 | 0.052 | 0.052–0.055 | 72.775 | 0.436 | 0.417–0.437 |
 | Single cycle | coop-bands | 0.003 | 0.007 | 0.323 | 0.053 | 0.053–0.053 | 0.473 | 0.432 | 0.423–0.448 |
@@ -2237,12 +2254,12 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Aligned 1024 | coop32x0 | 0.355 | 2.863 | 2.184 | 1.003 | 1.002–1.012 | 82.681 | 6.484 | 6.473–6.490 |
 | Aligned 1024 | coop64x0 | 0.354 | 2.855 | 2.196 | 0.738 | 0.737–0.741 | 9.027 | 6.206 | 6.199–6.250 |
 | Aligned 1024 | coop64x1 | 0.370 | 2.844 | 13.112 | 0.930 | 0.930–0.938 | 52.469 | 17.329 | 17.321–17.365 |
-| Capture-254 | auto | 0.321 | 0.861 | 1.209 | 30.357 | 30.351–30.389 | 34.368 | 33.192 | 32.857–33.586 |
-| Capture-254 | coop-bands | 0.321 | 0.851 | 1.200 | 23.120 | 23.109–23.143 | 69.815 | 25.565 | 25.538–25.614 |
-| Capture-261 | auto | 0.341 | 0.621 | 0.975 | 21.743 | 21.741–21.751 | 62.813 | 23.755 | 23.738–23.828 |
-| Capture-261 | coop-bands | 0.336 | 0.618 | 1.001 | 22.791 | 22.789–22.801 | 61.072 | 24.920 | 24.809–25.981 |
-| Capture-109 | auto | 0.179 | 0.370 | 0.794 | 20.859 | 20.856–20.897 | 22.760 | 22.339 | 22.253–22.353 |
-| Capture-109 | coop-bands | 0.177 | 0.375 | 0.865 | 22.944 | 22.927–22.951 | 97.914 | 24.438 | 24.399–24.457 |
+| Capture-254 | auto | 0.330 | 0.863 | 1.209 | 30.376 | 30.335–30.394 | 34.013 | 32.841 | 32.814–32.991 |
+| Capture-254 | coop-bands | 0.332 | 0.860 | 1.223 | 20.802 | 20.796–20.802 | 50.546 | 23.285 | 23.258–23.288 |
+| Capture-261 | auto | 0.366 | 0.614 | 0.976 | 21.734 | 21.732–21.741 | 63.645 | 23.796 | 23.768–24.036 |
+| Capture-261 | coop-bands | 0.348 | 0.606 | 1.027 | 20.795 | 20.740–20.796 | 42.401 | 22.832 | 22.785–23.117 |
+| Capture-109 | auto | 0.174 | 0.373 | 0.786 | 20.880 | 20.874–20.901 | 22.702 | 22.274 | 22.268–22.304 |
+| Capture-109 | coop-bands | 0.174 | 0.375 | 0.879 | 20.814 | 20.804–20.832 | 78.491 | 22.306 | 22.301–22.327 |
 
 </details>
 
@@ -2388,7 +2405,7 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Gaps 64 | coop-bands | 0 | 0 | 0 | 27,074 | 3,217,520 | 92.85% |
 | Coprime rotation | coop | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
 | Coprime rotation | coop-bands | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
-| Disjoint copy | coop-bands | 0 | 0 | 0 | 32,768 | 4,194,304 | 100.00% |
+| Disjoint copy | coop-bands | 0 | 0 | 0 | 8,192 | 1,048,576 | 100.00% |
 | Single cycle | coop | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
 | Single cycle | coop-bands | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
 | Random 64 seed 20261226 | coop | 57 | 1 | 1,005 | 4,092 | 519,086 | 99.10% |
@@ -2409,9 +2426,9 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Aligned 1024 | coop32x0 | 1,779 | 6 | 0 | 253,920 | 8,125,440 | 100.00% |
 | Aligned 1024 | coop64x0 | 1,779 | 6 | 0 | 126,960 | 8,125,440 | 100.00% |
 | Aligned 1024 | coop64x1 | 1,779 | 6 | 12,288 | 131,248 | 8,137,728 | 96.88% |
-| Capture-254 | coop-bands | 0 | 0 | 0 | 7,859,083 | 1,005,785,088 | 99.98% |
-| Capture-261 | coop-bands | 0 | 0 | 0 | 7,839,429 | 1,003,312,896 | 99.99% |
-| Capture-109 | coop-bands | 0 | 0 | 0 | 7,947,308 | 1,017,184,256 | 99.99% |
+| Capture-254 | coop-bands | 0 | 0 | 0 | 3,475,088 | 444,608,340 | 99.95% |
+| Capture-261 | coop-bands | 0 | 0 | 0 | 2,311,073 | 295,672,606 | 99.95% |
+| Capture-109 | coop-bands | 0 | 0 | 0 | 1,987,453 | 254,296,064 | 99.96% |
 
 </details>
 
@@ -2430,7 +2447,7 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Random 1024 | reuse | 97.209 | 67.896 | 85.995 | 75.542 | 43.614 | 45.638 |
 | Gaps 64 | snapshot | 55.823 | 65.194 | 71.847 | 45.668 | 53.614 | 59.245 |
 | Coprime rotation | snapshot | 0.608 | 0.683 | 0.659 | 0.227 | 0.252 | 0.252 |
-| Disjoint copy | waves | 0.489 | 0.658 | — | 0.136 | 0.277 | — |
+| Disjoint copy | waves | 0.611 | 0.552 | — | 0.238 | 0.124 | — |
 | Single cycle | snapshot | 0.829 | 0.830 | 0.867 | 0.401 | 0.383 | 0.420 |
 | Right shift 256 B | waves | 1.460 | 1.456 | — | 1.066 | 1.067 | — |
 | Left shift 256 B | waves | 1.466 | 1.467 | — | 1.066 | 1.067 | — |
@@ -2445,9 +2462,9 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Random 64 seed 512 | reuse | 2.124 | 1.118 | 17.169 | 1.338 | 0.322 | 0.567 |
 | Aligned 256 seed 512 | reuse | 6.923 | 2.397 | 15.725 | 5.214 | 0.766 | 1.081 |
 | Aligned 1024 | reuse | 27.217 | 9.995 | 21.566 | 21.107 | 3.039 | 3.336 |
-| Capture-254 | waves | 74.071 | 79.614 | — | 65.807 | 76.891 | — |
-| Capture-261 | waves | 58.439 | 78.701 | — | 51.404 | 76.480 | — |
-| Capture-109 | waves | 43.515 | 76.135 | — | 39.092 | 74.465 | — |
+| Capture-254 | waves | 75.320 | 49.876 | — | 66.576 | 47.478 | — |
+| Capture-261 | waves | 57.597 | 39.177 | — | 51.532 | 36.917 | — |
+| Capture-109 | waves | 43.733 | 31.597 | — | 39.292 | 30.137 | — |
 
 <details>
 <summary>All profiles and timings (ms)</summary>
@@ -2502,8 +2519,8 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Coprime rotation | coop-bands | 0.007 | 0.015 | 0.066 | 0.252 | 0.251–0.253 | 0.954 | 0.683 | 0.681–0.691 |
 | Coprime rotation | coop-dag | 0.004 | 0.001 | 0.046 | 49.994 | 49.993–83.437 | 2,022.739 | 50.733 | 50.713–84.214 |
 | Coprime rotation | dag | 0.003 | 0.001 | 0.044 | 1.791 | 1.781–4.470 | 6.545 | 2.343 | 2.173–4.897 |
-| Disjoint copy | auto | 0.005 | 0.003 | 0.021 | 0.136 | 0.131–0.166 | 0.489 | 0.489 | 0.446–0.500 |
-| Disjoint copy | coop-bands | 0.005 | 0.003 | 0.051 | 0.277 | 0.236–0.333 | 0.926 | 0.658 | 0.594–0.700 |
+| Disjoint copy | auto | 0.007 | 0.004 | 0.030 | 0.238 | 0.225–0.244 | 0.638 | 0.611 | 0.586–0.899 |
+| Disjoint copy | coop-bands | 0.007 | 0.003 | 0.057 | 0.124 | 0.120–0.126 | 10.883 | 0.552 | 0.534–0.564 |
 | Single cycle | auto | 0.004 | 0.007 | 0.033 | 0.401 | 0.379–0.450 | 0.827 | 0.829 | 0.751–0.854 |
 | Single cycle | coop | 0.004 | 0.007 | 0.048 | 0.420 | 0.404–0.422 | 1.052 | 0.867 | 0.861–0.871 |
 | Single cycle | coop-bands | 0.004 | 0.007 | 0.057 | 0.383 | 0.346–0.394 | 0.844 | 0.830 | 0.784–0.953 |
@@ -2544,12 +2561,12 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Aligned 1024 | coop32x0 | 0.363 | 2.845 | 2.012 | 2.908 | 2.901–3.025 | 11.260 | 8.564 | 8.522–8.693 |
 | Aligned 1024 | coop64x0 | 0.350 | 2.827 | 2.018 | 2.947 | 2.935–3.064 | 8.759 | 8.613 | 8.550–8.819 |
 | Aligned 1024 | coop64x1 | 0.358 | 2.826 | 13.849 | 3.221 | 3.212–3.345 | 24.183 | 20.710 | 20.394–21.315 |
-| Capture-254 | auto | 0.337 | 0.845 | 6.738 | 65.807 | 61.549–66.668 | 74.636 | 74.071 | 69.917–75.688 |
-| Capture-254 | coop-bands | 0.346 | 0.854 | 0.863 | 76.891 | 74.518–76.900 | 78.546 | 79.614 | 77.051–80.081 |
-| Capture-261 | auto | 0.329 | 0.596 | 4.661 | 51.404 | 50.301–53.069 | 49.273 | 58.439 | 57.637–59.059 |
-| Capture-261 | coop-bands | 0.329 | 0.592 | 0.639 | 76.480 | 73.662–77.079 | 76.027 | 78.701 | 75.914–79.310 |
-| Capture-109 | auto | 0.171 | 0.354 | 3.277 | 39.092 | 38.197–40.286 | 45.331 | 43.515 | 42.619–44.833 |
-| Capture-109 | coop-bands | 0.179 | 0.353 | 0.475 | 74.465 | 73.819–76.246 | 81.628 | 76.135 | 75.655–77.692 |
+| Capture-254 | auto | 0.409 | 0.866 | 6.813 | 66.576 | 65.934–69.020 | 74.740 | 75.320 | 74.521–77.908 |
+| Capture-254 | coop-bands | 0.326 | 0.846 | 0.845 | 47.478 | 45.142–49.256 | 37.687 | 49.876 | 47.638–52.194 |
+| Capture-261 | auto | 0.326 | 0.589 | 4.475 | 51.532 | 50.553–52.987 | 60.018 | 57.597 | 56.621–59.038 |
+| Capture-261 | coop-bands | 0.329 | 0.592 | 0.641 | 36.917 | 36.279–37.919 | 38.790 | 39.177 | 38.237–39.904 |
+| Capture-109 | auto | 0.173 | 0.350 | 3.273 | 39.292 | 38.604–39.847 | 45.264 | 43.733 | 42.763–44.283 |
+| Capture-109 | coop-bands | 0.171 | 0.355 | 0.514 | 30.137 | 29.853–30.364 | 26.557 | 31.597 | 31.326–32.082 |
 
 </details>
 
@@ -2695,7 +2712,7 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Gaps 64 | coop-bands | 0 | 0 | 0 | 27,074 | 3,217,520 | 92.85% |
 | Coprime rotation | coop | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
 | Coprime rotation | coop-bands | 0 | 0 | 0 | 18,436 | 2,359,303 | 99.98% |
-| Disjoint copy | coop-bands | 0 | 0 | 0 | 32,768 | 4,194,304 | 100.00% |
+| Disjoint copy | coop-bands | 0 | 0 | 0 | 8,192 | 1,048,576 | 100.00% |
 | Single cycle | coop | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
 | Single cycle | coop-bands | 0 | 0 | 0 | 4,083 | 522,243 | 99.93% |
 | Random 64 seed 20261226 | coop | 57 | 1 | 1,005 | 4,092 | 519,086 | 99.10% |
@@ -2716,9 +2733,9 @@ The benefit depends on layout and device. On the RTX, Bands takes 7.836 ms versu
 | Aligned 1024 | coop32x0 | 1,779 | 6 | 0 | 253,920 | 8,125,440 | 100.00% |
 | Aligned 1024 | coop64x0 | 1,779 | 6 | 0 | 126,960 | 8,125,440 | 100.00% |
 | Aligned 1024 | coop64x1 | 1,779 | 6 | 12,288 | 131,248 | 8,137,728 | 96.88% |
-| Capture-254 | coop-bands | 0 | 0 | 0 | 7,859,083 | 1,005,785,088 | 99.98% |
-| Capture-261 | coop-bands | 0 | 0 | 0 | 7,839,429 | 1,003,312,896 | 99.99% |
-| Capture-109 | coop-bands | 0 | 0 | 0 | 7,947,308 | 1,017,184,256 | 99.99% |
+| Capture-254 | coop-bands | 0 | 0 | 0 | 3,475,088 | 444,608,340 | 99.95% |
+| Capture-261 | coop-bands | 0 | 0 | 0 | 2,311,073 | 295,672,606 | 99.95% |
+| Capture-109 | coop-bands | 0 | 0 | 0 | 1,987,453 | 254,296,064 | 99.96% |
 
 </details>
 
