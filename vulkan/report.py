@@ -228,19 +228,29 @@ def shared_results(folder):
     return '\n\n'.join(blocks)
 
 
-def auto_rtx(rows, devices):
-    lines = []
+def rtx_comparison(rows, devices):
+    cases = {}
     for row in ordered(rows):
-        if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] != 'auto':
+        if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full'):
             continue
-        if row['status'] != 'ok' or not row['total_ms_median']:
+        if row['status'] == 'ok' and row['total_ms_median']:
+            cases.setdefault((row['device'], row['case']), {})[row['profile']] = row
+
+    lines = []
+    for (_, name), profiles in cases.items():
+        if not all(key in profiles for key in ('auto', 'full')):
             continue
-        method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
-            row['route'], row['route'].capitalize())
-        wa = (int(row['managed_bytes']) + int(row['scratch_writes'])) / int(row['moved_bytes'])
-        lines.append((row['case'], method, metric(row, 'total'), integer(row['peak_scratch']), f'{wa:.6f}'))
+        auto, full = profiles['auto'], profiles['full']
+        route = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
+            auto['route'], auto['route'].capitalize())
+        times = [metric(r, 'total') for r in (auto, full)]
+        if times[0] != times[1]:
+            faster = int(float(full['total_ms_median']) < float(auto['total_ms_median']))
+            times[faster] = f'**{times[faster]}**'
+        lines.append((name, route, *times, integer(auto['peak_scratch']), integer(full['peak_scratch'])))
     if lines:
-        return table(('Layout', 'Auto route', 'Total (ms)', 'Peak external B', 'WA'), lines)
+        return table(('Layout', 'Auto route', 'Auto (ms)', 'Full (ms)', 'Auto scratch (B)',
+                      'Full scratch (B)'), lines)
 
 
 def hybrid_results(folder, extended=False):
@@ -406,9 +416,9 @@ def main():
                for dev in sorted(tested, key=int)}
 
     short = compact(datasets['main'], devices)
-    automatic = auto_rtx(datasets['main'], devices)
-    if automatic:
-        update(ROOT / 'README.md', 'vulkan', automatic)
+    comparison = rtx_comparison(datasets['main'], devices)
+    if comparison:
+        update(ROOT / 'README.md', 'vulkan', comparison)
     blocks = [short, '### Recorded toolchain',
               table(('Field', 'Value'), (('System', env['platform']), ('C++', env['compiler']),
                                           ('Shader compiler', env['shader_compiler']),

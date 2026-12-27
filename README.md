@@ -222,42 +222,44 @@ Peak is the largest amount of live heap storage requested during construction. R
 
 The [C++20 Vulkan sample](vulkan/README.md) builds a reusable relocation plan on the CPU and executes it on GPU buffers. The automatic scheduler selects an execution method for the layout and scratch budget.
 
-### RTX 5060 Ti results
+### Auto vs. Full on the RTX 5060 Ti
 
-With `auto`, the external scratch limit was 1 MiB and the write amplification (WA) limit was 2. Total time is the median of three repeats from planning through fence completion. See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for both GPUs and all comparison methods.
+**Auto** has a 1 MiB external scratch budget and a write amplification limit of 2. **Full** copies every backing buffer into scratch, then reads the requested intervals from that snapshot. Both methods preallocate scratch before timing.
+
+The table shows median total time over three repeats and peak external scratch in bytes. Timing includes planning for Auto, both copy phases for Full, and command recording through fence completion for both. **Bold** marks the faster time. See [Vulkan benchmarks](VULKAN_BENCHMARKS.md) for write amplification, GPU timings and both devices.
 
 <!-- vulkan:start -->
 
-| Layout | Auto route | Total (ms) | Peak external B | WA |
-| --- | --- | --- | --- | --- |
-| Aligned 1024 | Reuse | 12.747 | 1,028,096 | 1.643752 |
-| Aligned 256 seed 20261226 | Reuse | 2.655 | 1,048,576 | 1.629623 |
-| Aligned 256 seed 20261227 | Reuse | 2.560 | 1,040,384 | 1.701103 |
-| Aligned 256 seed 512 | Reuse | 2.608 | 1,040,384 | 1.556987 |
-| Capture-109 | Reverse waves | 22.291 | 0 | 1.000000 |
-| Capture-254 | Reverse waves | 33.396 | 0 | 1.000000 |
-| Capture-261 | Reverse waves | 24.122 | 0 | 1.000000 |
-| Coprime rotation | Snapshot | 0.376 | 1,048,576 | 1.500000 |
-| Disjoint copy | Reverse waves | 0.330 | 0 | 1.000000 |
-| Equal swap | DAG | 1.152 | 0 | 1.000000 |
-| Fibonacci swap | Reuse | 1.111 | 1,024,988 | 1.634295 |
-| Gaps 64 | Snapshot | 32.849 | 1,045,544 | 1.007141 |
-| Left shift 1048576 B | Reverse waves | 0.631 | 0 | 1.000000 |
-| Left shift 256 B | Reverse waves | 0.624 | 1,048,320 | 1.015621 |
-| Left shift 4096 B | Reverse waves | 0.608 | 1,048,576 | 1.015625 |
-| Near-equal swap | Snapshot | 1.120 | 1,048,576 | 1.500000 |
-| Random 1024 | Reuse | 53.879 | 917,504 | 1.461504 |
-| Random 16 | Reuse | 0.718 | 1,039,584 | 1.414129 |
-| Random 256 | Reuse | 11.570 | 917,504 | 1.440233 |
-| Random 64 | Reuse | 2.435 | 1,017,580 | 1.484693 |
-| Random 64 seed 20261226 | Reuse | 0.828 | 1,043,916 | 1.718273 |
-| Random 64 seed 20261227 | Snapshot | 0.669 | 1,041,632 | 1.184341 |
-| Random 64 seed 512 | Reuse | 0.821 | 1,046,228 | 1.657372 |
-| Right shift 1048576 B | Reverse waves | 0.627 | 0 | 1.000000 |
-| Right shift 256 B | Reverse waves | 0.524 | 1,048,320 | 1.015621 |
-| Right shift 4096 B | Reverse waves | 0.599 | 1,048,576 | 1.015625 |
-| Single cycle | Snapshot | 0.331 | 1,048,324 | 1.062485 |
-| Skew swap | Snapshot | 0.558 | 1,048,324 | 1.015621 |
-| Three blocks | Snapshot | 1.127 | 1,048,576 | 1.090909 |
+| Layout | Auto route | Auto (ms) | Full (ms) | Auto scratch (B) | Full scratch (B) |
+| --- | --- | --- | --- | --- | --- |
+| Aligned 1024 | Reuse | 12.747 | **2.798** | 1,028,096 | 96,165,888 |
+| Aligned 256 seed 20261226 | Reuse | 2.655 | **0.823** | 1,048,576 | 22,925,312 |
+| Aligned 256 seed 20261227 | Reuse | 2.560 | **0.816** | 1,040,384 | 22,282,240 |
+| Aligned 256 seed 512 | Reuse | 2.608 | **0.817** | 1,040,384 | 22,892,544 |
+| Capture-109 | Reverse waves | **22.291** | 45.081 | 0 | 4,684,786,160 |
+| Capture-254 | Reverse waves | **33.396** | 46.014 | 0 | 4,700,110,720 |
+| Capture-261 | Reverse waves | **24.122** | 45.197 | 0 | 4,710,796,288 |
+| Coprime rotation | Snapshot | **0.376** | 0.744 | 1,048,576 | 16,777,212 |
+| Disjoint copy | Reverse waves | **0.330** | 0.512 | 0 | 33,554,432 |
+| Equal swap | DAG | **1.152** | 1.641 | 0 | 134,217,728 |
+| Fibonacci swap | Reuse | **1.111** | 3.355 | 1,024,988 | 96,631,268 |
+| Gaps 64 | Snapshot | 32.849 | **4.800** | 1,045,544 | 148,443,804 |
+| Left shift 1048576 B | Reverse waves | **0.631** | 1.005 | 0 | 68,157,440 |
+| Left shift 256 B | Reverse waves | **0.624** | 0.941 | 1,048,320 | 67,109,120 |
+| Left shift 4096 B | Reverse waves | **0.608** | 0.926 | 1,048,576 | 67,112,960 |
+| Near-equal swap | Snapshot | **1.120** | 4.470 | 1,048,576 | 134,217,732 |
+| Random 1024 | Reuse | 53.879 | **50.612** | 917,504 | 2,220,906,456 |
+| Random 16 | Reuse | **0.718** | 1.186 | 1,039,584 | 36,833,928 |
+| Random 256 | Reuse | **11.570** | 16.935 | 917,504 | 545,462,628 |
+| Random 64 | Reuse | **2.435** | 3.188 | 1,017,580 | 126,967,976 |
+| Random 64 seed 20261226 | Reuse | 0.828 | **0.483** | 1,043,916 | 5,814,388 |
+| Random 64 seed 20261227 | Snapshot | 0.669 | **0.400** | 1,041,632 | 5,650,576 |
+| Random 64 seed 512 | Reuse | 0.821 | **0.474** | 1,046,228 | 5,617,308 |
+| Right shift 1048576 B | Reverse waves | **0.627** | 0.983 | 0 | 68,157,440 |
+| Right shift 256 B | Reverse waves | **0.524** | 0.935 | 1,048,320 | 67,109,120 |
+| Right shift 4096 B | Reverse waves | **0.599** | 0.940 | 1,048,576 | 67,112,960 |
+| Single cycle | Snapshot | **0.331** | 0.562 | 1,048,324 | 16,777,216 |
+| Skew swap | Snapshot | **0.558** | 2.423 | 1,048,324 | 67,108,868 |
+| Three blocks | Snapshot | **1.127** | 2.365 | 1,048,576 | 123,033,016 |
 
 <!-- vulkan:end -->
