@@ -228,29 +228,41 @@ def shared_results(folder):
     return '\n\n'.join(blocks)
 
 
-def rtx_comparison(rows, devices):
+def rtx_comparison(trials, devices):
     cases = {}
-    for row in ordered(rows):
+    routes = {}
+    for row in trials:
         if devices[row['device']][0] != 'RTX 5060 Ti' or row['profile'] not in ('auto', 'full'):
             continue
-        if row['status'] == 'ok' and row['total_ms_median']:
-            cases.setdefault((row['device'], row['case']), {})[row['profile']] = row
+        if row['status'] != 'ok' or row['trial'] == '0':
+            continue
+        # Split each wall-clock sample before taking medians. GPU timestamps
+        # exclude queue submission and the host's wait for the fence.
+        plan = sum(float(row[field]) for field in ('plan_ms', 'schedule_ms', 'record_ms'))
+        execute = float(row['total_ms']) - plan
+        key = row['device'], row['case']
+        if row['profile'] == 'auto':
+            routes[key] = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
+                row['route'], row['route'].capitalize())
+        profiles = cases.setdefault(key, {})
+        profiles.setdefault(row['profile'], []).append((plan, execute))
 
     lines = []
-    for (_, name), profiles in cases.items():
-        if not all(key in profiles for key in ('auto', 'full')):
+    for key, profiles in sorted(cases.items()):
+        if 'auto' not in profiles or 'full' not in profiles:
             continue
-        auto, full = profiles['auto'], profiles['full']
-        route = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
-            auto['route'], auto['route'].capitalize())
-        times = [metric(r, 'total') for r in (auto, full)]
-        if times[0] != times[1]:
-            faster = int(float(full['total_ms_median']) < float(auto['total_ms_median']))
-            times[faster] = f'**{times[faster]}**'
-        lines.append((name, route, *times, integer(auto['peak_scratch']), integer(full['peak_scratch'])))
+        times = []
+        for phase in (0, 1):
+            medians = [statistics.median(sample[phase] for sample in profiles[m])
+                       for m in ('auto', 'full')]
+            pair = [f'{value:,.3f}' for value in medians]
+            if phase == 1 and pair[0] != pair[1]:
+                faster = medians.index(min(medians))
+                pair[faster] = f'**{pair[faster]}**'
+            times.extend(pair)
+        lines.append((key[1], routes[key], *times))
     if lines:
-        return table(('Layout', 'Auto route', 'Auto (ms)', 'Full (ms)', 'Auto scratch (B)',
-                      'Full scratch (B)'), lines)
+        return table(('Layout', 'Auto route', 'Auto Plan', 'Full Plan', 'Auto Exec', 'Full Exec'), lines)
 
 
 def hybrid_results(folder, extended=False):
@@ -416,7 +428,8 @@ def main():
                for dev in sorted(tested, key=int)}
 
     short = compact(datasets['main'], devices)
-    comparison = rtx_comparison(datasets['main'], devices)
+    trials = args.results / 'main' / 'trials.csv'
+    comparison = rtx_comparison(read_csv(trials), devices) if trials.is_file() else None
     if comparison:
         update(ROOT / 'README.md', 'vulkan', comparison)
     blocks = [short, '### Recorded toolchain',
