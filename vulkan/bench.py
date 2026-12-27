@@ -84,7 +84,13 @@ def profile(mode, scratch=MIB, wa=2000):
 def experiment(cases, suite):
     swaps = ('Equal swap', 'Skew swap', 'Near-equal swap', 'Fibonacci swap',
              'Coprime rotation', 'Single cycle')
-    if suite == 'main':
+    if suite == 'selection':
+        for name, moves in cases.items():
+            yield name, moves, [profile('auto'), profile('standard')]
+    elif suite == 'auto-full':
+        for name, moves in cases.items():
+            yield name, moves, [profile('auto'), profile('full')]
+    elif suite == 'main':
         for name, moves in cases.items():
             profiles = [profile(mode) for mode in ('auto', 'dag', 'full')]
             if name in swaps:
@@ -96,10 +102,10 @@ def experiment(cases, suite):
             yield name, moves, profiles
     elif suite == 'cooperative-shifts':
         for name in ('Right shift 256 B', 'Left shift 256 B'):
-            yield name, cases[name], [profile(mode, 0, 1000) for mode in ('auto', 'coop-bands')]
+            yield name, cases[name], [profile(mode, 0, 1000) for mode in ('standard', 'coop-bands')]
     elif suite == 'cooperative':
         for name, moves in cases.items():
-            modes = ['auto', 'coop-bands']
+            modes = ['standard', 'coop-bands']
             if not name.startswith(('Capture-', 'Left shift', 'Right shift', 'Disjoint copy', 'Equal swap')):
                 modes.append('coop')
             if name in ('Random 1024', 'Fibonacci swap', 'Random 16', 'Aligned 1024'):
@@ -149,7 +155,7 @@ def experiment(cases, suite):
         }
         for name, variants in layout_controls.items():
             if name in cases:
-                yield name, cases[name], [profile(mode) for mode in ('auto', *variants)]
+                yield name, cases[name], [profile(mode) for mode in ('standard', *variants)]
 
 
 def verify_trials(rows, profiles, rounds):
@@ -231,7 +237,7 @@ def main():
     p.add_argument('--binary', required=True, type=Path)
     p.add_argument('--device', required=True, type=int, action='append')
     p.add_argument('--archive', type=Path, help='public arXiv reproduction ZIP for the exact captures')
-    p.add_argument('--suite', choices=('main', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
+    p.add_argument('--suite', choices=('main', 'selection', 'auto-full', 'controls', 'ablation', 'shared', 'hybrid', 'extended', 'cooperative', 'cooperative-shifts'), default='main')
     p.add_argument('--layout', action='append')
     p.add_argument('--isolate-profiles', action='store_true',
                    help='use a fresh device and process for each profile; record device-loss failures')

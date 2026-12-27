@@ -41,12 +41,18 @@ void trial(Device &gpu, std::span<const Move> moves, std::span<const std::uint64
   auto counts = batch.counts();
   check_budget(counts, plan.writes * 4, options);
   require(counts.managed_bytes == (plan.writes + selected.provisional) * 4 &&
-              counts.scratch_writes == selected.staged_units() * 4 &&
-              counts.peak_scratch == selected.peak_scratch_units() * 4 &&
-              counts.movement_commands() <= selected.command_bound() &&
-              counts.chain_dispatches == selected.program.chain_dispatches &&
-              counts.dag_workers == selected.segments,
-          "recorded movement counts disagree with schedule");
+              counts.scratch_writes <= selected.staged_units() * 4 &&
+              counts.peak_scratch <= selected.peak_scratch_units() * 4 &&
+              counts.movement_commands() <= selected.command_bound(),
+          "recorded movements exceed the selected schedule");
+  if (counts.cooperative)
+    require(selected.prefer_bands && !counts.cycle_groups, "unexpected automatic recorder");
+  else
+    require(counts.scratch_writes == selected.staged_units() * 4 &&
+                counts.peak_scratch == selected.peak_scratch_units() * 4 &&
+                counts.chain_dispatches == selected.program.chain_dispatches &&
+                counts.dag_workers == selected.segments,
+            "standard recorder differs from schedule");
   require((counts.movement_commands() != 0) == (plan.writes != 0), "identity submitted movement");
   seen.wave |= !selected.waves.empty();
   seen.cursor |= selected.segments != 0 && selected.waves.empty();
@@ -71,7 +77,7 @@ void trial(Device &gpu, std::span<const Move> moves, std::span<const std::uint64
     auto grouped = gpu.record_cooperative(plan, selected, fixture.backings(), scratch.lease(), config);
     const auto stats = grouped.counts();
     check_budget(stats, plan.writes*4, options);
-    require(stats.active_lanes <= stats.lane_slots && stats.scratch_writes <= counts.scratch_writes,
+    require(stats.active_lanes <= stats.lane_slots && stats.scratch_writes <= selected.staged_units() * 4,
             "invalid cooperative counters");
     scratch.mark_unused(stats.peak_scratch);
     gpu.execute(grouped);
@@ -196,8 +202,66 @@ void cooperative_cases(Device &gpu) {
   }
 }
 
+void automatic_cases(Device &gpu) {
+  const auto compare = [&](const std::vector<Move> &moves, std::uint64_t size,
+                           std::uint64_t grant, bool expect_bands) {
+    const std::array extents{size};
+    Fixture fixture(gpu, moves, extents);
+    Scratch scratch(gpu, grant);
+    const auto plan = gpu.plan(moves, fixture.backings());
+    for (bool enabled : {true, false}) {
+      const auto schedule = plan.choose_execution({.scratch_bytes = grant, .automatic_bands = enabled});
+      fixture.restore();
+      auto work = gpu.record(plan, schedule, fixture.backings(), scratch.lease());
+      const auto &counts = work.counts();
+      require(schedule.prefer_bands == (enabled && expect_bands) &&
+                  counts.cooperative == schedule.prefer_bands && !counts.cycle_groups,
+              "incorrect automatic Bands selection");
+      require(counts.peak_scratch <= schedule.peak_scratch_units() * 4 &&
+                  counts.scratch_writes <= schedule.staged_units() * 4 &&
+                  counts.movement_commands() <= schedule.command_bound(),
+              "automatic recorder exceeded the schedule");
+      scratch.mark_unused(counts.peak_scratch);
+      gpu.execute(work);
+      fixture.verify();
+      scratch.verify(counts.peak_scratch);
+    }
+  };
+
+  // The first wave splits the wide source into many surviving pieces.
+  // Their neighbors retire in reverse order. Each group adds three copies.
+  for (unsigned n : {21u, 22u}) {
+    std::vector<Move> moves{{{0, 0}, {0, 256}, n * 8}};
+    for (unsigned i = 0; i < n; ++i)
+      moves.push_back({{0, 256 + 8 * i}, {0, 512 + 8 * (n - i - 1)}, 4});
+    compare(moves, 1024, 0, n == 22);
+  }
+  compare({{{0, 0}, {0, 256}, 65536}}, 65536 + 256, 0, true);
+  compare({{{0, 0}, {0, 256}, 65536}}, 65536 + 256, 4096, false);
+
+  // A many-chain Reuse program and the same permutation with enough
+  // scratch to use a one-stage snapshot.
+  std::mt19937 rng(42);
+  std::vector<Move> moves;
+  unsigned at = 0;
+  for (unsigned i = 0; i < 128; ++i) {
+    const unsigned bytes = 4 * (1 + rng() % 512);
+    moves.push_back({{0, at}, {}, bytes});
+    at += bytes;
+  }
+  unsigned dst = 0;
+  for (unsigned i = 0; i < 128; ++i) {
+    auto &move = moves[(37 * i + 3) % 128];
+    move.destination = {0, dst};
+    dst += move.bytes;
+  }
+  compare(moves, at, 4096, true);
+  compare(moves, at, 65536, false);
+}
+
 void directed(Device &gpu, Coverage &seen) {
   cooperative_cases(gpu);
+  automatic_cases(gpu);
   // Mix wide direct cycles with scalar cycles in the same dispatch. Check
   // the exact vector threshold, a partial last WG and an unaligned width.
   constexpr std::uint64_t width = 256 * 1024;

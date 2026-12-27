@@ -509,6 +509,7 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
   const auto geometry = shape();
   // Bound exploration by visits, regions and commands regardless of wave count.
   const auto scratch_units = scratch_bytes / unit;
+  const bool auto_bands = options.mode == Mode::automatic && options.automatic_bands;
   const auto compute = [&](std::string_view reason) {
     std::string_view rejection;
     // Short cycles fit in the direct shader's private words. Compile every
@@ -546,9 +547,12 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
         }
         if (options.logical_command_limit && ordered.program.calls > max_operations)
           rejection = "program_logical_command_limit";
-        else if (ordered.command_bound() <= max_operations)
+        else if (ordered.command_bound() <= max_operations) {
+          // Reuse rotations amortize descriptor setup across many chains.
+          ordered.prefer_bands = auto_bands && ordered.program.stages > 1 &&
+                                 ordered.program.chain_dispatches >= 64;
           return ordered;
-        else
+        } else
           rejection = "program_command_limit";
       }
     }
@@ -571,7 +575,12 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
       pending.push_back(move);
   std::ranges::sort(pending, {}, &Move::destination);
 
-  std::vector<const Move *> sources;
+  // pending is in destination order. Every surviving piece of a move
+  // stays within that move's disjoint source interval, in the same order.
+  // Sort once, then replace each source index by its range of survivors.
+  std::vector<std::size_t> sources(pending.size()), next_sources, starts;
+  std::iota(sources.begin(), sources.end(), 0);
+  std::ranges::sort(sources, {}, [&](auto i) { return pending[i].source; });
   std::size_t visits = 0;
   Index copied = 0;
   // Charge extra writes across every tiled Move and the closed partition.
@@ -584,15 +593,14 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
     if (pending.size() > max_interval_visits - visits)
       return compute("open_paths_exceed_interval_visit_limit");
     visits += pending.size();
-    sources.clear();
-    for (const auto &move : pending)
-      sources.push_back(&move);
-    std::ranges::sort(sources, {}, &Move::source);
+    starts.clear();
+    starts.reserve(pending.size() + 1);
 
     std::vector<relocation_vk::Move> wave;
     next.clear();
     std::size_t first = 0;
     for (const auto &move : pending) {
+      starts.push_back(next.size());
       const auto dest_end = move.destination + move.length;
       const auto source_end = move.source + move.length;
       auto remainder = move.destination;
@@ -633,12 +641,12 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
         }
       };
       auto begin = move.destination;
-      while (first < sources.size() && sources[first]->source + sources[first]->length <= begin)
+      while (first < sources.size() && pending[sources[first]].source + pending[sources[first]].length <= begin)
         ++first;
-      for (auto i = first; i < sources.size() && sources[i]->source < dest_end; ++i) {
+      for (auto i = first; i < sources.size() && pending[sources[i]].source < dest_end; ++i) {
         if (++visits > max_interval_visits)
           return compute("open_paths_exceed_interval_visit_limit");
-        const auto &other = *sources[i];
+        const auto &other = pending[sources[i]];
         if (&other == &move)
           continue;
         allow(begin, other.source);
@@ -653,9 +661,11 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
     }
     if (wave.empty() || copied > geometry.open_units)
       throw std::logic_error("reverse Move waves differ from the compressed open paths");
-    std::ranges::stable_sort(wave, {}, pair);
+    if (!std::ranges::is_sorted(wave, {}, pair))
+      std::ranges::stable_sort(wave, {}, pair);
 
     auto &emitted = result.waves.emplace_back();
+    emitted.reserve(wave.size());
     for (const auto &copy : wave) {
       Partition::Transfer move{copy};
       account_transfer(result, move, unit, options.boundary_staging ? scratch_units : 0, remaining_writes);
@@ -666,9 +676,29 @@ CompressedRelocation::Partition CompressedRelocation::choose_execution(
     }
     if (result.command_bound() > max_operations)
       return compute("open_paths_exceed_command_limit");
+    if (copied == geometry.open_units)
+      break;
+    starts.push_back(next.size());
+    next_sources.clear();
+    next_sources.reserve(next.size());
+    for (auto parent : sources)
+      for (auto i = starts[parent]; i < starts[parent + 1]; ++i)
+        next_sources.push_back(i);
+    sources.swap(next_sources);
     pending.swap(next);
   }
   result.wave_units = copied;
+  // Prefer dense copy batches or a long untiled Move with very few
+  // independent residues. Keep mixed cursor schedules on their own path.
+  if (auto_bands && !result.segments) {
+    result.prefer_bands = result.copy_regions >= 64 && result.copy_regions >= 2 * result.wave_pairs;
+    if (result.overlap_moves == 1 && !result.copy_regions && !result.tile_saves &&
+        result.overlap_units >= schedule::tile_units) {
+      const auto &move = result.waves.front().front();
+      const auto a = move.source.byte_offset, b = move.destination.byte_offset;
+      result.prefer_bands = (std::max(a, b) - std::min(a, b)) / unit < 128;
+    }
+  }
   result.lowering_reason = result.overlap_moves ? "bounded_open_moves" : "bounded_open_paths";
   return result;
 }

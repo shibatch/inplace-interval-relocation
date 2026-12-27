@@ -61,6 +61,7 @@ struct Counts {
   std::uint64_t logical_transfers = 0, dag_workers = 0, metadata_bytes = 0;
   std::size_t copy_commands = 0, copy_regions = 0, dispatches = 0, barriers = 0;
   std::size_t chain_dispatches = 0, submissions = 0;
+  bool cooperative = false;
   std::size_t movement_commands() const { return copy_commands + dispatches; }
 };
 
@@ -136,6 +137,8 @@ private:
   void transfer(Slice, void *host, bool upload);
   vk::UniqueCommandBuffer command();
   void submit(vk::CommandBuffer command, vk::Fence fence);
+  Batch record_standard(const CompressedRelocation &, const CompressedRelocationPartition &,
+                        std::span<const Slice>, Slice);
   Batch begin_batch();
   vk::CommandBuffer begin_submission(Batch &);
   void end_submission(Batch &);

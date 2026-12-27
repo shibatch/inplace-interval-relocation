@@ -39,6 +39,8 @@ Profile profile(std::string_view text) {
   p.options.scratch_bytes = number(text.substr(a + 1, b - a - 1));
   p.options.write_numerator = number(text.substr(b + 1));
   p.options.write_denominator = 1000;
+  if (p.name != "auto")
+    p.options.automatic_bands = false;
   if (p.options.scratch_bytes % 4 || p.options.write_numerator < 1000)
     throw std::invalid_argument("scratch must be word aligned and amplification at least 1.000");
   if (p.name.starts_with("coop")) {
@@ -88,7 +90,7 @@ Profile profile(std::string_view text) {
     p.options.boundary_staging = false;
   else if (p.name == "logical-limit")
     p.options.logical_command_limit = true;
-  else if (p.name != "auto")
+  else if (p.name != "auto" && p.name != "standard")
     throw std::invalid_argument("unknown Vulkan benchmark profile");
   return p;
 }
@@ -122,7 +124,7 @@ void skip(const std::string &case_name, unsigned trial, const Profile &p,
   std::cout << csv(case_name) << ',' << csv(p.name) << ',' << trial << ",skipped,,"
             << csv(reason) << ',' << p.options.scratch_bytes << ','
             << p.options.write_numerator;
-  for (int field = 8; field < 40; ++field)
+  for (int field = 8; field < 41; ++field)
     std::cout << ',';
   std::cout << '\n' << std::flush;
 }
@@ -156,7 +158,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                "managed_wa,total_wa,peak_scratch,logical_transfers,copy_commands,copy_regions,dispatches,"
                "barriers,movement_commands,dag_workers,metadata_bytes,chain_dispatches,"
                "waves,ordered_calls,blocked_repeats,command_bound,shared_bytes_per_group,rotations,rotation_batches,"
-               "cycle_groups,cooperative_groups,active_lanes,lane_slots,submissions\n";
+               "cycle_groups,cooperative_groups,active_lanes,lane_slots,submissions,recorder\n";
   const auto full = std::accumulate(extents.begin(), extents.end(), std::uint64_t{});
   for (unsigned trial = 0; trial <= rounds; ++trial) {
     for (std::size_t i = 0; i < profiles.size(); ++i) {
@@ -197,7 +199,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         const auto &counts = batch.counts();
         if (!profile.full)
           check_budget(counts, volume, options);
-        if (profile.cooperative)
+        if (counts.cooperative)
           require(counts.scratch_writes <= selected.staged_units()*4 &&
                       counts.managed_bytes == (plan.writes + selected.provisional)*4,
                   "invalid cooperative traffic");
@@ -213,7 +215,7 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
         std::uint64_t shared_bytes = 4 * selected.shared_words;
         if (counts.cooperative_groups && (selected.waves.empty() || counts.rotations || selected.program.calls))
           shared_bytes = 129 * sizeof(std::uint64_t) + 128 * sizeof(std::uint32_t);
-        if (profile.cooperative && counts.dag_workers)
+        if (counts.cooperative && counts.dag_workers)
           shared_bytes = std::max(shared_bytes, 4 * std::min<std::uint64_t>(128, selected.span));
         if (profile.rotate || selected.overlap_moves || selected.tile_saves ||
             std::ranges::any_of(selected.program.transfers, [](const auto &t) { return t.overlapping(); }))
@@ -242,7 +244,8 @@ void benchmark(Device &gpu, std::string name, unsigned rounds, std::vector<Profi
                   << selected.waves.size() << ',' << selected.program.calls << ',' << selected.program.blocks << ','
                   << selected.command_bound() << ',' << shared_bytes
                   << ',' << counts.rotations << ',' << counts.rotation_batches << ',' << counts.cycle_groups
-                  << ',' << counts.cooperative_groups << ',' << counts.active_lanes << ',' << counts.lane_slots << ',' << counts.submissions << '\n' << std::flush;
+                  << ',' << counts.cooperative_groups << ',' << counts.active_lanes << ',' << counts.lane_slots << ',' << counts.submissions
+                  << ',' << (counts.cooperative ? (profile.cooperative ? "cooperative" : "bands") : "standard") << '\n' << std::flush;
       } catch (const vk::OutOfDeviceMemoryError &err) {
         skip(name, trial, profile, err.what());
         profile.unavailable = true;

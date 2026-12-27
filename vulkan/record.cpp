@@ -374,6 +374,16 @@ public:
 
 Batch Device::record(const CompressedRelocation &plan, const CompressedRelocationPartition &p,
                      std::span<const Slice> backings, Slice scratch) {
+  if (p.prefer_bands) {
+    if (scratch.size < checked::multiply(p.peak_scratch_units(), plan.unit))
+      throw std::invalid_argument("Vulkan scratch is smaller than the planned requirement");
+    return record_cooperative(plan, p, backings, scratch, {128, 0});
+  }
+  return record_standard(plan, p, backings, scratch);
+}
+
+Batch Device::record_standard(const CompressedRelocation &plan, const CompressedRelocationPartition &p,
+                              std::span<const Slice> backings, Slice scratch) {
   if (plan.unit != 4)
     throw std::invalid_argument("Vulkan requires four-byte transfer units");
   if (p.shared_words && (p.shared_words > info_.shared_bytes / 4 || !p.limit ||
@@ -508,7 +518,7 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
     throw std::invalid_argument("invalid cooperative options or schedule");
   validate_backings(backings, scratch);
   if (!plan.writes || p.shared_words)
-    return record(plan, p, backings, scratch);
+    return record_standard(plan, p, backings, scratch);
   // Temporary operands that vanish during lowering need no device address.
   // Validate the remaining external writes against the original budget.
   auto program = cooperative::compile(plan, p, backings, scratch, options);
@@ -516,13 +526,14 @@ Batch Device::record_cooperative(const CompressedRelocation &plan,
   const auto commands = program.steps.size() + p.dag_dispatches() +
       std::count_if(program.steps.begin(), program.steps.end(), [](auto &s) { return s.tile; });
   if (!stats.managed_bytes || commands > schedule::max_commands)
-    return record(plan, p, backings, scratch);
+    return record_standard(plan, p, backings, scratch);
   if (stats.peak_scratch > scratch.size || stats.scratch_writes > p.staged_units()*4 ||
       stats.peak_scratch > p.peak_scratch_units()*4)
     throw std::invalid_argument("invalid cooperative scratch extent");
   const auto scratch_address = stats.peak_scratch ? address(scratch) : 0;
   auto batch = begin_batch();
   batch.counts_ = stats;
+  batch.counts_.cooperative = true;
   if (stats.metadata_bytes) {
     batch.cooperative_ = allocate(stats.metadata_bytes, true);
     auto mapped = device_->mapMemory(*batch.cooperative_.memory_, 0, stats.metadata_bytes);

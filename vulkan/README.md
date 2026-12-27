@@ -86,6 +86,7 @@ A batch contains at most **1,024 movement commands per submission**. Each copy c
 | Field | Default | Effect |
 | --- | --- | --- |
 | `mode` | `Mode::automatic` | Try eligible routes. `dag`, `waves`, `snapshot` and `reuse` request individual methods for comparison. |
+| `automatic_bands` | true | Allow Auto to record with Bands. Set to false to keep the standard recorder. Forced modes keep their requested path. |
 | `scratch_bytes` | 0 | Upper bound on external temporary storage for the whole operation. |
 | `write_numerator`, `write_denominator` | 2, 1 | Rational ceiling on total WA. The denominator must be positive and the numerator at least as large. Use 1 and 1 for unit WA. |
 | `chain_dispatch`, `repeat_blocking`, `boundary_staging` | true | Enable chain dispatches, repeat blocking and tiled boundary staging respectively. |
@@ -113,6 +114,7 @@ A larger preallocated scratch slice is also valid. If the available slice is too
 ### Inspecting a run
 
 - `schedule.waves.size()` counts reverse waves. `schedule.segments` counts remaining DAG workers. Both may be nonzero. For ordered programs, `schedule.ordered()` is true and `schedule.program.stages` counts stages.
+- `schedule.prefer_bands` reports the scheduler’s recommendation. After `gpu.record`, `work.counts().cooperative` tells you whether it actually used Bands.
 - `schedule.lowering_reason`, `schedule.fallback_reason` and `schedule.program.rejection` describe the selection and any rejected candidates. Inspect these fields when a requested method falls back.
 - `work.counts()` gives the recorded copy commands, dispatches, barriers, metadata bytes and traffic. `movement_commands()` adds copies and dispatches. `peak_scratch` measures live external capacity and `scratch_writes` counts all writes to it, including reuse.
 - For nonzero `plan.writes`, total WA is `double(counts.managed_bytes + counts.scratch_writes) / (plan.writes * plan.unit)`. It excludes workgroup-local accesses. `work.completed_at()` gives the host steady-clock time immediately after the fence wait.
@@ -128,6 +130,8 @@ The device must support Vulkan 1.2, buffer device address, `shaderInt64`, a comp
 ## Scheduling and recording
 
 `Device::plan` builds one compressed DAG. After planning, `choose_execution` decides how to execute it. With `auto`, the scheduler tries reverse waves for the open paths. Each wave starts with destinations that are safe to overwrite and can include an overlapping Move that preserves unread data. Closed cycles run through the DAG cursor in the same batch. The benchmark labels these combinations `waves+dag`. A plain `waves` row means the waves covered all real moves, as they did on all three captures.
+
+The scheduler sorts pending moves by destination and builds a source index once. Each wave removes completed intervals. Surviving pieces of a move remain in both source and destination order because they share one translation. Replacing each source index by the indices of its surviving pieces takes linear time in the old and new interval counts. Each wave still scans the pending intervals.
 
 Reverse waves have no separate wave-count limit. Exploration allows up to 1,048,576 interval visits and 16,384 candidate regions. If the visit, region or movement command limit is exceeded, the scheduler drops the entire wave candidate before recording. It then considers an ordered program or direct DAG execution for the original layout. The `dag`, `shared` and `hybrid` profiles explicitly bypass this automatic selection to compare DAG execution methods on the same plan.
 
@@ -152,7 +156,13 @@ The schedule, scratch budget and logical write counts are unchanged. See the [me
 
 ## Cooperative execution
 
-`Device::record_cooperative` records an alternative implementation of the schedule returned by `choose_execution`. It accepts the same backing slices and external scratch. The default recorder and `auto` selection are unchanged. To compare them, restore the input before each run. Replace the schedule, recording and execution lines of the minimal example with:
+`Device::record_cooperative` records an alternative implementation of the schedule returned by `choose_execution`. It accepts the same backing slices and external scratch. In automatic mode, `gpu.record` selects 128-lane Bands for the following schedules.
+
+- Reuse with at least 64 chain dispatches.
+- Waves with at least 64 nonoverlapping copy regions and an average of at least two regions per contiguous run of the same source and destination buffer pair.
+- A single untiled overlapping move of at least 4,096 words with a displacement below 128 words. One group streams the data through shared memory.
+
+These thresholds are empirical. Mixed waves and DAG execution stay on the standard path. Auto retains the original schedule and scratch requirement. If cooperative compilation fails its checks, it uses the standard recorder. Explicit `record_cooperative` calls still take the caller’s configuration. To compare them, restore the input before each run. Replace the schedule, recording and execution lines of the minimal example with:
 
 ```cpp
   Options options{.scratch_bytes = 1u << 20};
@@ -181,6 +191,18 @@ The recorder takes the following steps.
 The original schedule peak is a sufficient scratch allocation. `counts.peak_scratch` and `counts.scratch_writes` describe the recorded commands, which can require less storage and fewer external writes. `counts.metadata_bytes` includes the device address lists. Descriptor generation, metadata allocation and recording are timed together in **Record**. If the recorder cannot establish scratch initialization or would exceed the command ceiling, it uses the original recorder before submission.
 
 `counts.cooperative_groups` counts logical movement tiles, including `cycle_groups` for the uniform tail. Above the device dispatch cap, a physical group processes multiple tiles in strides. `active_lanes / lane_slots` measures the fraction of assigned lanes with a nonempty piece, summed across these logical tiles. It excludes save dispatches, the existing Move and DAG shaders and hardware scheduling effects. `rotations` and `rotation_batches` count complete rotations and the dispatches carrying them.
+
+### Measure automatic selection
+
+The `selection` suite compares Auto with `standard` using the same wave generator. The `auto-full` suite refreshes the top-level comparison. Both accept `--archive` for the capture inputs. The CSV `recorder` field identifies the selected implementation separately from the schedule in `route`.
+
+```sh
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 --device 1 \
+  --archive interval_relocation_reproduction.zip --suite selection --rounds 3 --output results/selection
+python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench --device 0 \
+  --archive interval_relocation_reproduction.zip --suite auto-full --rounds 3 --output results/auto-full
+python3 vulkan/report.py results
+```
 
 ### Measure cooperative execution
 
@@ -264,6 +286,6 @@ python3 vulkan/bench.py --binary build-vulkan/relocation_vk_bench \
 python3 vulkan/report.py results
 ```
 
-Run the shared and hybrid commands above in the same results directory for the complete comparison. The extended suite covers all main layouts outside the hybrid sweep. For the three captures the 512 B hybrid grant produces the same partition as the other two settings, so the driver times this setting alone. The root README reports the main suite’s automatic policy on the RTX 5060 Ti. The shared and hybrid profiles explicitly request DAG traversal and bypass automatic route selection.
+Run the shared and hybrid commands above in the same results directory for the complete comparison. The extended suite covers all main layouts outside the hybrid sweep. For the three captures the 512 B hybrid grant produces the same partition as the other two settings, so the driver times this setting alone. The root README reports the paired Auto and Full timings on RTX 5060 Ti, using the main suite when no separate `auto-full` results are present. The shared and hybrid profiles explicitly request DAG traversal and bypass automatic route selection.
 
 The driver writes per-trial CSV, independent medians and ranges, exact input lists, environment information, and skipped or failed conditions. Device numbering depends on the installed ICDs. On Linux, prefix the benchmark commands with `taskset -c <cpu>` to match the single-host-CPU timing setup. Use `--layout` to select individual inputs. See [VULKAN_BENCHMARKS.md](../VULKAN_BENCHMARKS.md) for the timings and measurement boundaries.

@@ -12,7 +12,7 @@ SUITES = {'main': 'Main comparison', 'controls': 'Scratch and WA controls',
 CORE = ('auto', 'dag', 'full')
 REPRESENTATIVE = ('Equal swap', 'Fibonacci swap', 'Coprime rotation', 'Random 1024',
                   'Capture-254', 'Capture-261', 'Capture-109')
-PROFILE_ORDER = (*CORE, 'rotate', 'snapshot', 'reuse', 'waves', 'fixed', 'no-chain',
+PROFILE_ORDER = (*CORE, 'standard', 'rotate', 'snapshot', 'reuse', 'waves', 'fixed', 'no-chain',
                  'no-block', 'no-boundary', 'wave128', 'logical-limit')
 
 
@@ -59,7 +59,7 @@ def extents(row, name):
 def route(row):
     if row['status'] != 'ok':
         return '—'
-    return row['route']
+    return row['route'] + (' + Bands' if row.get('recorder') == 'bands' else '')
 
 
 def condition(row):
@@ -242,8 +242,9 @@ def rtx_comparison(trials, devices):
         execute = float(row['total_ms']) - plan
         key = row['device'], row['case']
         if row['profile'] == 'auto':
-            routes[key] = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
+            method = {'dag': 'DAG', 'waves': 'Reverse waves', 'waves+dag': 'Waves + DAG'}.get(
                 row['route'], row['route'].capitalize())
+            routes[key] = method + (' + Bands' if row.get('recorder') == 'bands' else '')
         profiles = cases.setdefault(key, {})
         profiles.setdefault(row['profile'], []).append((plan, execute))
 
@@ -343,6 +344,29 @@ def hybrid_results(folder, extended=False):
     return '\n\n'.join(blocks)
 
 
+def selection_results(folder):
+    names = dict(line.split('\t', 1) for line in
+                 json.loads((folder / 'environment.json').read_text())['devices'])
+    groups = {}
+    for row in read_csv(folder / 'summary.csv'):
+        if row['status'] != 'ok' or not row['total_ms_median']:
+            raise ValueError(f"Incomplete recorder comparison for {row['case']}")
+        groups.setdefault(row['device'], {}).setdefault(row['case'], {})[row['profile']] = row
+
+    blocks = []
+    for device, cases in groups.items():
+        lines = []
+        for name, profiles in cases.items():
+            standard, auto = profiles['standard'], profiles['auto']
+            lines.append((name, route(auto), metric(standard, 'total'), metric(auto, 'total'),
+                          metric(auto, 'schedule'), integer(standard['movement_commands']),
+                          integer(auto['movement_commands'])))
+        blocks.append(details(names[device] + ' — recorder selection',
+                              table(('Layout', 'Auto route', 'Standard ms', 'Auto ms',
+                                     'Auto schedule ms', 'Standard commands', 'Auto commands'), lines)))
+    return '\n\n'.join(blocks)
+
+
 def cooperative_results(folder):
     names = dict(line.split('\t', 1) for line in
                  json.loads((folder / 'environment.json').read_text())['devices'])
@@ -359,7 +383,8 @@ def cooperative_results(folder):
     for device, cases in groups.items():
         totals, timings, traffic_rows, parallel = [], [], [], []
         for case, profiles in cases.items():
-            base, bands = profiles['auto'], profiles['coop-bands']
+            baseline = 'standard' if 'standard' in profiles else 'auto'
+            base, bands = profiles[baseline], profiles['coop-bands']
             uniform = profiles.get('coop')
             totals.append((case, base['route'], metric(base, 'total'), metric(bands, 'total'),
                            metric(uniform, 'total') if uniform else '—', metric(base, 'gpu'),
@@ -379,9 +404,9 @@ def cooperative_results(folder):
                     'rotations', 'rotation_batches', 'cycle_groups', 'cooperative_groups', 'active_lanes')),
                     f'{100*fill:.2f}%'))
         title = 'zero-grant shifts' if folder.name == 'cooperative-shifts' else 'cooperative execution'
-        headers = ('Layout', 'Route', 'Auto', 'Bands', 'Uniform', 'GPU auto', 'GPU bands', 'GPU uniform')
+        headers = ('Layout', 'Route', baseline.title(), 'Bands', 'Uniform', 'GPU ' + baseline, 'GPU bands', 'GPU uniform')
         if folder.name == 'cooperative-shifts':
-            headers = ('Layout', 'Route', 'Auto', 'Bands', 'GPU auto', 'GPU bands')
+            headers = ('Layout', 'Route', baseline.title(), 'Bands', 'GPU ' + baseline, 'GPU bands')
             totals = [r[:4] + r[5:7] for r in totals]
         blocks.extend((f'### {names[device]} — {title}', table(headers, totals),
                        details('All profiles and timings (ms)',
@@ -402,6 +427,9 @@ def main():
     parser.add_argument('results', type=Path)
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
+    selection = args.results / 'selection'
+    if (selection / 'summary.csv').is_file():
+        update(ROOT / 'VULKAN_BENCHMARKS.md', 'selection', selection_results(selection))
     shifts = args.results / 'cooperative-shifts'
     if (shifts / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'cooperative-shifts', cooperative_results(shifts))
@@ -417,6 +445,17 @@ def main():
     shared = args.results / 'shared'
     if (shared / 'summary.csv').is_file():
         update(ROOT / 'VULKAN_BENCHMARKS.md', 'shared', shared_results(shared))
+    paired = args.results / 'auto-full'
+    if not (paired / 'trials.csv').is_file():
+        paired = args.results / 'main'
+    if (paired / 'trials.csv').is_file():
+        names = dict(line.split('\t', 1) for line in
+                     json.loads((paired / 'environment.json').read_text())['devices'])
+        devices = {dev: ('RTX 5060 Ti' if 'RTX 5060 Ti' in name else name, name)
+                   for dev, name in names.items()}
+        comparison = rtx_comparison(read_csv(paired / 'trials.csv'), devices)
+        if comparison:
+            update(ROOT / 'README.md', 'vulkan', comparison)
     if not (args.results / 'main' / 'summary.csv').is_file():
         return
     env = json.loads((args.results / 'main' / 'environment.json').read_text())
@@ -428,10 +467,6 @@ def main():
                for dev in sorted(tested, key=int)}
 
     short = compact(datasets['main'], devices)
-    trials = args.results / 'main' / 'trials.csv'
-    comparison = rtx_comparison(read_csv(trials), devices) if trials.is_file() else None
-    if comparison:
-        update(ROOT / 'README.md', 'vulkan', comparison)
     blocks = [short, '### Recorded toolchain',
               table(('Field', 'Value'), (('System', env['platform']), ('C++', env['compiler']),
                                           ('Shader compiler', env['shader_compiler']),
