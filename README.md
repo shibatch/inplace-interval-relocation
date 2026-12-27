@@ -224,7 +224,11 @@ The [C++20 Vulkan sample](vulkan/README.md) builds a reusable relocation plan on
 
 ### Auto vs. Full on the RTX 5060 Ti
 
-**Auto** has a 1 MiB external scratch budget and a write amplification limit of 2. **Full** copies every backing buffer into scratch, then reads the requested intervals from that snapshot. Both methods preallocate scratch before timing.
+**Auto** can use up to 1 MiB of external scratch. For tiled moves between overlapping ranges, each workgroup also uses 8 KiB of **shared memory** to read a block before overwriting its source. This local storage is separate from the external scratch budget.
+
+**Full** copies every backing buffer into external scratch, then reads the requested intervals from that snapshot. Both methods allocate external scratch before timing.
+
+**Write amplification (WA)** is the total bytes written to backing buffers and external scratch divided by the bytes to move. It counts repeated writes to the same location and **excludes writes to shared memory**. Auto limits WA to 2.
 
 Times are in milliseconds, reported as the median of three repeats for each phase.
 
