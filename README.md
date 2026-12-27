@@ -237,7 +237,11 @@ Times are in milliseconds, reported as the median of three repeats for each phas
 
 Auto, Full and Copy use the same [copy optimization](VULKAN_BENCHMARKS.md#splitting-the-copy-tail). When a transfer has a multiple-of-16 prefix and a short tail, both go into the same Vulkan copy command as separate regions.
 
-**Why can Auto finish before Copy?** Copy transfers every byte, including gaps and destination-only ranges. Capture-254 moves only 85.6% of the buffer. Even when every byte moves, Auto can use a mix of compute shaders and transfers with different throughput from a whole-buffer copy.
+**Why can Auto finish before Copy?** Copy transfers every byte, including gaps and destination-only ranges. Capture-254 moves only 85.6% of the buffer. In [Skew swap](VULKAN_BENCHMARKS.md#skew-swap-with-a-separate-tail), however, every byte moves and Auto still finishes first.
+
+The benchmark restores the original backing buffers before each trial. We checked all 4,097,306,692 relocated 32-bit words across the 29 layouts. In every case the incoming value differed from the initial value at its destination. This check covers the relocation destinations only. Copy and Full leave the temporary buffer uninitialized before copying, so reused device memory could still contain data from a previous trial.
+
+The only explanation we currently have for the remaining Skew swap advantage is a possible difference in cache behavior between the in-place shift and the separate-buffer copy. We have not measured cache activity to confirm this hypothesis.
 
 See [copy sizes and timings](VULKAN_BENCHMARKS.md#single-copy-baseline-on-the-rtx-5060-ti) and the [breakdown of faster Auto runs](VULKAN_BENCHMARKS.md#when-auto-finishes-before-copy).
 
