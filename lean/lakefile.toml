@@ -1,0 +1,183 @@
+name = "cycle"
+version = "1.0.0"
+defaultTargets = ["Cycle", "Replay", "Arena", "Examples", "Regression", "Progress", "Chapter5Tests", "Full", "Termination", "Chapter6", "SixTests", "Stopping", "SevenTests", "Widen7", "MoreTests", "Ledger"]
+
+[[lean_lib]]
+name = "Cycle"
+
+[[lean_lib]]
+name = "Replay"
+
+[[lean_lib]]
+name = "Examples"
+
+[[lean_lib]]
+name = "Arena"
+
+[[lean_lib]]
+name = "Edges"
+
+[[lean_lib]]
+name = "Reduction"
+
+[[lean_lib]]
+name = "Memory"
+
+[[lean_lib]]
+name = "Compiler"
+
+[[lean_lib]]
+name = "Correct"
+
+[[lean_lib]]
+name = "Stores"
+
+[[lean_lib]]
+name = "Rows"
+
+[[lean_lib]]
+name = "Acceleration"
+
+[[lean_lib]]
+name = "Guarantees"
+
+[[lean_lib]]
+name = "Regression"
+
+[[lean_lib]]
+name = "Progress"
+
+[[lean_lib]]
+name = "Rank"
+
+[[lean_lib]]
+name = "Phase"
+
+[[lean_lib]]
+name = "Pot"
+
+[[lean_lib]]
+name = "Bounds"
+
+[[lean_lib]]
+name = "Sweep"
+
+[[lean_lib]]
+name = "Results"
+
+[[lean_lib]]
+name = "ScaleInput"
+
+[[lean_lib]]
+name = "Scale"
+
+[[lean_lib]]
+name = "Bridge"
+
+[[lean_lib]]
+name = "Chapter5Tests"
+
+[[lean_lib]]
+name = "DepthFirst"
+
+[[lean_lib]]
+name = "TwoRows"
+
+[[lean_lib]]
+name = "Full"
+
+[[lean_lib]]
+name = "Termination"
+
+[[lean_lib]]
+name = "Snapshot"
+
+[[lean_lib]]
+name = "Rotation"
+
+[[lean_lib]]
+name = "Reuse"
+
+[[lean_lib]]
+name = "Chapter6"
+
+[[lean_lib]]
+name = "Slices"
+
+[[lean_lib]]
+name = "Accounting"
+
+[[lean_lib]]
+name = "SixTests"
+
+[[lean_lib]]
+name = "Stopping"
+
+[[lean_lib]]
+name = "Blocks"
+
+[[lean_lib]]
+name = "Fusion"
+
+[[lean_lib]]
+name = "Lowering"
+
+[[lean_lib]]
+name = "Size7"
+
+[[lean_lib]]
+name = "Chapter7"
+
+[[lean_lib]]
+name = "SevenTests"
+
+[[lean_lib]]
+name = "Groups"
+
+[[lean_lib]]
+name = "Private7"
+
+[[lean_lib]]
+name = "Image7"
+
+[[lean_lib]]
+name = "Lanes7"
+
+[[lean_lib]]
+name = "Widen7"
+
+[[lean_lib]]
+name = "Demand"
+
+[[lean_lib]]
+name = "Propagate"
+
+[[lean_lib]]
+name = "Dynamic"
+
+[[lean_lib]]
+name = "Tile"
+
+[[lean_lib]]
+name = "Geometry"
+
+[[lean_lib]]
+name = "Blocking"
+
+[[lean_lib]]
+name = "Capacity"
+
+[[lean_lib]]
+name = "MoreTests"
+
+[[lean_lib]]
+name = "Metrics"
+
+[[lean_lib]]
+name = "Mixed"
+
+[[lean_lib]]
+name = "Partition7"
+
+[[lean_lib]]
+name = "Ledger"

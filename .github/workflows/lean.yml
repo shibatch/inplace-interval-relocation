@@ -1,0 +1,40 @@
+name: Lean proofs
+
+on:
+  push:
+    paths:
+      - 'lean/**'
+      - '.github/workflows/lean.yml'
+  pull_request:
+    paths:
+      - 'lean/**'
+      - '.github/workflows/lean.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: lean
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the pinned Lean release
+        run: |
+          version=$(sed 's|^leanprover/lean4:v||' lean-toolchain)
+          archive="lean-$version-linux.tar.zst"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/leanprover/lean4/releases/download/v$version/$archive"
+          echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  $archive" | sha256sum -c -
+          tar --zstd -xf "$archive"
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - run: lake build
+      - name: Inspect theorem statements and axiom dependencies
+        run: |
+          lake env lean Audit.lean | tee "$RUNNER_TEMP/audit.log"
+          if grep -F 'sorryAx' "$RUNNER_TEMP/audit.log"; then
+            exit 1
+          fi
