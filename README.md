@@ -2,7 +2,9 @@
 
 Relocate overlapping byte ranges within a single buffer using a reusable plan. This C++17 sample implements the methods from Naoki Shibata’s [*Compressed Planning for In-Place Interval Relocation: Unit Write Amplification and Bounded-Scratch Parallelism* (arXiv:2612.41375)](https://arxiv.org/abs/2612.41375).
 
-[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Benchmarks](#benchmarks) · [Vulkan](#vulkan)
+[Quick start](#quick-start) · [Integration](#use-in-your-project) · [API](#api) · [Lean proofs](lean/README.md) · [Benchmarks](#benchmarks) · [Vulkan](#vulkan)
+
+The [Lean 4 proofs](lean/README.md) cover the main correctness and complexity arguments in Sections 5–7. The guide maps Appendix B to the theorem declarations and explains how to build and audit the proofs. The formalization concerns the mathematical models. The C++ and Vulkan implementations are tested separately.
 
 ## Quick start
 
